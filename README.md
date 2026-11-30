@@ -4,7 +4,7 @@ Provider-agnostic CRM facade for Cinatra. Exposes 15 `crm_*` MCP tools (contacts
 
 **Purpose.** Agents call `crm_contact_*`, `crm_account_*`, and `crm_list_*` without coupling to a specific CRM. The connector normalises provider shapes into Cinatra's shared types and keeps `cinatra.objects` pointer rows in sync after each write.
 
-**Install.** Add this connector via the marketplace. A CRM provider extension (such as Twenty CRM) must also be installed; without one, the connector returns a descriptive error on first call. No connector-level configuration is required — CRM credentials are managed by the provider extension.
+**Install.** Add this connector via the marketplace. A CRM provider extension must also be installed; without one the connector returns a descriptive error on first call. No connector-level configuration is required — CRM credentials are managed by the provider extension.
 
 **Usage.** The 15 `crm_*` tools include `crm_contact_search { query }`, `crm_contact_create { name, email?, title?, accountId? }`, `crm_account_search { query }`, and `crm_list_search { query, objectType? }`. Create and update calls write both the provider record and a `cinatra.objects` pointer row; failures are retried via a durable background job (up to 5 attempts, exponential backoff).
 
@@ -12,11 +12,11 @@ Provider-agnostic CRM facade for Cinatra. Exposes 15 `crm_*` MCP tools (contacts
 
 **Development.** Run `pnpm install && pnpm test`. Run `node extension-kind-gate.mjs` to validate before a pull request. Source is in `src/`; server entry is `src/register.ts`.
 
-**Troubleshooting.** "No CRM provider registered" — activate a provider extension on the instance. Pointer-repair failures log to stderr as `[POINTER_REPAIR_FALLBACK]` JSON for manual replay.
+**Troubleshooting.** "No CRM provider is installed" — install one; "none is chosen" — choose one; "host is too old" — update it. Pointer-repair failures log to stderr as `[POINTER_REPAIR_FALLBACK]` JSON for manual replay.
 
 ## Works with
 
-- Twenty CRM connector (`@cinatra-ai/twenty-connector`) — the only provider currently supported
+- Any provider registered under `crm-provider` (host SDK ABI 2.6.0+); the chosen one is called.
 
 ## Capabilities
 

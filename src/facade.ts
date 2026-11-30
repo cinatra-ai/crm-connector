@@ -1,27 +1,17 @@
 import "server-only";
 
 import type { CrmConnector, CrmContact, CrmAccount, CrmList, CrmListMembership } from "./contract";
-import { lookupCrmProvider } from "./registry";
+import { getCrmDeps } from "./deps";
 
-// The facade resolves the active provider for the calling instance. Today
-// there is exactly one provider (twenty); the indirection exists for
-// provider-agnostic naming across multiple CRM providers.
-//
-// The facade resolves provider by the instance's `provider_id` connector_config
-// row. Today every CRM op resolves to "twenty" (only registered provider); the
-// resolver does not yet look up `provider_id` per connector_instance.
+// The facade asks the host, through the connector's bound deps, which CRM
+// provider the instance has chosen, and calls that provider. It names no
+// provider itself; a missing, ambiguous or malformed choice raises an error
+// that tells the administrator what to do (see resolveChosenCrmProvider in
+// ./deps). `instanceId` is accepted for the callers' sake; the choice is per
+// host instance, not per connector instance.
 
 function resolveProvider(_instanceId?: string): CrmConnector {
-  // Single-provider path. The instance-aware resolver is not yet wired (only
-  // one provider is registered today).
-  const providers = ["twenty"];
-  for (const id of providers) {
-    const p = lookupCrmProvider(id);
-    if (p) return p;
-  }
-  throw new Error(
-    "[crm-connector] no CRM provider registered. Call registerTwentyProvider() at boot via src/lib/register-crm-providers.ts.",
-  );
+  return getCrmDeps().resolveCrmProvider();
 }
 
 export const crmFacade = {

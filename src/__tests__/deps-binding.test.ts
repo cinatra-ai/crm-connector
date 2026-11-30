@@ -146,7 +146,7 @@ describe("register(ctx) — host-deps slot binding (cinatra#172 Stage H1)", () =
 
   it("a REAL re-activation REPLACES a pre-bound slot (always-bind — hot-update digest swaps re-bind fresh resolvers)", async () => {
     const sentinel = vi.fn(async () => null);
-    registerCrmConnector({ getActor: sentinel, enqueueJob: vi.fn() });
+    registerCrmConnector({ getActor: sentinel, enqueueJob: vi.fn(), resolveCrmProvider: vi.fn() });
     const { ctx, getActorMock } = makeCtx("real");
     register(ctx);
     await getCrmDeps().getActor();
@@ -193,6 +193,7 @@ describe("findContactByEmailAction — deps-slot actor gate", () => {
     registerCrmConnector({
       getActor: async () => null,
       enqueueJob: vi.fn(),
+      resolveCrmProvider: vi.fn(),
     });
     const result = await findContactByEmailAction(formDataWithEmail("a@b.co"));
     expect(result).toEqual({ status: "error", message: "Not authenticated." });
