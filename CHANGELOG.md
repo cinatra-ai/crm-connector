@@ -45,4 +45,4 @@ project's merged pull request and release-tag history.
 - ci(release): pin reusable-extension-release to gated v0.1.1 (release-approval wall) (#35)
 - chore: add cinatra.vendor and displayName connector metadata (#36)
 - chore(deps): declare cinatra.consumes for closure-gate enrollment (#37)
-
+- The CRM facade names no provider: it asks the host which CRM provider is chosen (resolveChosenProvider, SDK ABI 2.6.0), uses that provider from the crm-provider capability after checking its shape, and raises an error that tells the administrator what to do when none is installed, several are installed and none is chosen, the host is too old, or the chosen provider is missing or malformed (0.1.4)

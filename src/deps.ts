@@ -26,6 +26,8 @@
 // `_resetCrmDepsForTests()` between describe blocks.
 // ---------------------------------------------------------------------------
 
+import type { CrmConnector } from "./contract";
+
 /** The actor summary the host `authSession` port resolves (structural copy of
  *  the SDK `HostAuthSessionPort.getActor()` result — inlined so this module
  *  compiles against any host without an SDK import). `null` = genuinely
@@ -38,7 +40,8 @@ export type CrmActorSummary = {
 
 /**
  * The narrow surface of the host that the crm connector needs at runtime:
- * actor resolution (the auth gate) + background-job enqueue (pointer repair).
+ * actor resolution (the auth gate), background-job enqueue (pointer repair)
+ * and the chosen CRM provider (the facade).
  */
 export interface CrmConnectorDeps {
   /** Resolve the current actor across cookie / MCP / worker / A2A contexts.
@@ -52,6 +55,12 @@ export interface CrmConnectorDeps {
     payload: Record<string, unknown>,
     opts?: Record<string, unknown>,
   ) => Promise<{ id: string }>;
+
+  /** The CRM provider the host has chosen for this instance, checked for the
+   *  members the facade calls. Resolved on every call; throws an error that
+   *  tells the administrator what to do when there is none (see
+   *  `resolveChosenCrmProvider`). */
+  resolveCrmProvider: () => CrmConnector;
 }
 
 // Anchor the deps slot on `globalThis` via a namespaced+versioned Symbol so the
@@ -99,4 +108,105 @@ export function getCrmDeps(): CrmConnectorDeps {
  */
 export function _resetCrmDepsForTests(): void {
   _holder[CRM_DEPS_KEY] = null;
+}
+
+// ---------------------------------------------------------------------------
+// Which CRM provider answers the facade's calls.
+//
+// The connector names no provider. It asks the host which provider the
+// instance has chosen for the `crm-provider` capability
+// (`ctx.capabilities.resolveChosenProvider`), takes that provider's
+// implementation from the resolved provider list and checks that it has the
+// members the caller needs. Every other outcome raises an error that tells the
+// administrator what to do; nothing falls back to a fixed provider. The
+// capabilities port arrives as an argument: `register(ctx)` binds a closure
+// over `ctx.capabilities` into the slot above and the closure runs on every
+// call. Type-only SDK import, no host import.
+// ---------------------------------------------------------------------------
+
+/** The capability the CRM provider extensions register their implementation under. */
+export const CRM_PROVIDER_CAPABILITY = "crm-provider";
+
+/** Every member the facade calls on a provider. */
+export const CRM_FACADE_MEMBERS = [
+  "searchContacts",
+  "getContact",
+  "createContact",
+  "updateContact",
+  "findContactByEmail",
+  "searchAccounts",
+  "getAccount",
+  "createAccount",
+  "updateAccount",
+  "searchLists",
+  "getList",
+  "createList",
+  "getListMembers",
+  "addListMember",
+  "removeListMember",
+] as const satisfies readonly (keyof CrmConnector)[];
+
+export type CrmProviderMember = (typeof CRM_FACADE_MEMBERS)[number];
+
+/** The slice of the host capabilities port read here (structural, so an older
+ *  host's port, without the optional method, still fits). */
+export type CrmCapabilitiesPort = {
+  resolveProviders(capability: string): { packageName: string; impl: unknown }[];
+  resolveChosenProvider?(
+    capability: string,
+  ): { kind: "chosen"; providerId: string } | { kind: "none" } | { kind: "ambiguous" };
+};
+
+const ERROR_PREFIX = "[crm-connector]";
+
+export const CRM_PROVIDER_ERRORS = {
+  hostTooOld:
+    `${ERROR_PREFIX} cannot tell which CRM provider is chosen: this host is too old ` +
+    `(it does not offer resolveChosenProvider, SDK ABI 2.6.0). ` +
+    `An administrator must update the host to a version that offers it.`,
+  none:
+    `${ERROR_PREFIX} no CRM provider is installed. ` +
+    `An administrator must install and activate a CRM provider extension.`,
+  ambiguous:
+    `${ERROR_PREFIX} several CRM providers are installed and none is chosen. ` +
+    `An administrator must choose one CRM provider for this instance, or remove the others.`,
+  notResolved: (providerId: string) =>
+    `${ERROR_PREFIX} the chosen CRM provider "${providerId}" is not among the active ` +
+    `providers of the "${CRM_PROVIDER_CAPABILITY}" capability. ` +
+    `An administrator must activate that provider extension again, or choose another CRM provider.`,
+  wrongShape: (providerId: string, missing: readonly string[]) =>
+    `${ERROR_PREFIX} the chosen CRM provider "${providerId}" does not implement the CRM ` +
+    `provider contract (missing: ${missing.join(", ")}). ` +
+    `An administrator must update that provider extension or choose another CRM provider.`,
+} as const;
+
+/**
+ * The chosen CRM provider's implementation, checked for `members`. Throws the
+ * matching `CRM_PROVIDER_ERRORS` text for every case that is not "chosen,
+ * present, and shaped as needed".
+ */
+export function resolveChosenCrmProvider(
+  capabilities: CrmCapabilitiesPort,
+  members: readonly CrmProviderMember[] = CRM_FACADE_MEMBERS,
+): CrmConnector {
+  if (typeof capabilities.resolveChosenProvider !== "function") {
+    throw new Error(CRM_PROVIDER_ERRORS.hostTooOld);
+  }
+  const answer = capabilities.resolveChosenProvider(CRM_PROVIDER_CAPABILITY);
+  if (answer.kind === "none") throw new Error(CRM_PROVIDER_ERRORS.none);
+  if (answer.kind === "ambiguous") throw new Error(CRM_PROVIDER_ERRORS.ambiguous);
+
+  const entry = capabilities
+    .resolveProviders(CRM_PROVIDER_CAPABILITY)
+    .find((provider) => provider.packageName === answer.providerId);
+  if (!entry) throw new Error(CRM_PROVIDER_ERRORS.notResolved(answer.providerId));
+
+  const impl = entry.impl as Record<string, unknown> | null | undefined;
+  const missing = members.filter(
+    (member) => typeof impl !== "object" || impl === null || typeof impl[member] !== "function",
+  );
+  if (missing.length > 0) {
+    throw new Error(CRM_PROVIDER_ERRORS.wrongShape(answer.providerId, missing));
+  }
+  return entry.impl as CrmConnector;
 }

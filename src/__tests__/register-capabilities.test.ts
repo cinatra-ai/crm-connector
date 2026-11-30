@@ -20,7 +20,24 @@ import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
 
 type Registered = Map<string, { packageName: string; impl: unknown }[]>;
 
-function makeCtx(hostServiceImpl: unknown | null) {
+const CRM_PROVIDER_PACKAGE = "@example/some-crm-provider";
+
+type CrmSetup = {
+  /** The answer of `resolveChosenProvider`; omitted = an older host without the method. */
+  chosen?: { kind: "chosen"; providerId: string } | { kind: "none" } | { kind: "ambiguous" };
+  /** The `crm-provider` entries `resolveProviders` returns. */
+  providers?: { packageName: string; impl: unknown }[];
+};
+
+/** A host that chose the made-up provider and resolves it to `impl`. */
+function chosenCrm(impl: unknown): CrmSetup {
+  return {
+    chosen: { kind: "chosen", providerId: CRM_PROVIDER_PACKAGE },
+    providers: [{ packageName: CRM_PROVIDER_PACKAGE, impl }],
+  };
+}
+
+function makeCtx(hostServiceImpl: unknown | null, crm: CrmSetup = { chosen: { kind: "none" } }) {
   const registered: Registered = new Map();
   const ctx = {
     capabilities: {
@@ -29,13 +46,31 @@ function makeCtx(hostServiceImpl: unknown | null) {
         list.push(provider);
         registered.set(capability, list);
       },
-      resolveProviders: (capability: string) =>
-        capability === "@cinatra-ai/host:objects-integration" && hostServiceImpl
-          ? [{ packageName: "@cinatra-ai/host", impl: hostServiceImpl }]
-          : [],
+      resolveProviders: (capability: string) => {
+        if (capability === "@cinatra-ai/host:objects-integration" && hostServiceImpl) {
+          return [{ packageName: "@cinatra-ai/host", impl: hostServiceImpl }];
+        }
+        if (capability === "crm-provider") return crm.providers ?? [];
+        return [];
+      },
+      ...(crm.chosen
+        ? {
+            resolveChosenProvider: (capability: string) =>
+              capability === "crm-provider" ? crm.chosen : { kind: "none" },
+          }
+        : {}),
     },
   } as unknown as ExtensionHostContext;
   return { ctx, registered };
+}
+
+function fullCrmImpl() {
+  const members = [
+    "searchContacts","getContact","createContact","updateContact","findContactByEmail",
+    "searchAccounts","getAccount","createAccount","updateAccount",
+    "searchLists","getList","createList","getListMembers","addListMember","removeListMember",
+  ];
+  return Object.fromEntries(members.map((m) => [m, vi.fn()])) as Record<string, ReturnType<typeof vi.fn>>;
 }
 
 function makeObjectsProvider() {
@@ -63,7 +98,6 @@ describe("register(ctx)", () => {
     const provider = makeObjectsProvider();
     const { ctx, registered } = makeCtx({
       getObjectsProvider: () => provider,
-      lookupCrmProvider: () => null,
     });
     register(ctx);
 
@@ -86,7 +120,6 @@ describe("register(ctx)", () => {
     const provider = makeObjectsProvider();
     const { ctx, registered } = makeCtx({
       getObjectsProvider: () => provider,
-      lookupCrmProvider: () => null,
     });
     register(ctx);
     const registrar = registered.get("object-type-registrar")?.[0]?.impl as {
@@ -100,7 +133,6 @@ describe("register(ctx)", () => {
     const provider = makeObjectsProvider();
     const { ctx, registered } = makeCtx({
       getObjectsProvider: () => provider,
-      lookupCrmProvider: () => null,
     });
     register(ctx);
     const bootstrap = registered.get("crm-sync-bootstrap")?.[0]?.impl as {
@@ -129,10 +161,10 @@ describe("register(ctx)", () => {
     const searchLists = vi.fn(async () => [
       { id: "v1", name: "Contacts A", objectType: "contact" },
     ]);
-    const { ctx, registered } = makeCtx({
-      getObjectsProvider: () => provider,
-      lookupCrmProvider: (id: string) => (id === "twenty" ? { searchLists } : null),
-    });
+    const { ctx, registered } = makeCtx(
+      { getObjectsProvider: () => provider },
+      chosenCrm({ ...fullCrmImpl(), searchLists }),
+    );
     register(ctx);
     const reader = registered.get("crm-list-reader")?.[0]?.impl as {
       searchLists(input: { query: string; objectType?: "contact" | "account" }): Promise<unknown[]>;
@@ -143,16 +175,13 @@ describe("register(ctx)", () => {
   });
 
   it("the crm-list-reader impl FAILS LOUD when no CRM provider is registered (the host consumer owns degraded-to-empty)", async () => {
-    const { ctx, registered } = makeCtx({
-      getObjectsProvider: () => null,
-      lookupCrmProvider: () => null,
-    });
+    const { ctx, registered } = makeCtx({ getObjectsProvider: () => null });
     register(ctx);
     const reader = registered.get("crm-list-reader")?.[0]?.impl as {
       searchLists(input: { query: string }): Promise<unknown[]>;
     };
     await expect(reader.searchLists({ query: "" })).rejects.toThrow(
-      /no CRM provider registered/,
+      /no CRM provider is installed/,
     );
   });
 
@@ -160,7 +189,6 @@ describe("register(ctx)", () => {
     const provider = makeObjectsProvider();
     const { ctx, registered } = makeCtx({
       getObjectsProvider: () => provider,
-      lookupCrmProvider: () => null,
     });
     register(ctx);
     const impl = registered.get("crm-list-reader")?.[0]?.impl as Record<string, unknown>;
@@ -191,7 +219,6 @@ describe("register(ctx)", () => {
     });
     const { ctx, registered } = makeCtx({
       getObjectsProvider: () => provider,
-      lookupCrmProvider: () => null,
     });
     register(ctx);
     const writer = registered.get("crm-pointer-writer")?.[0]?.impl as {
@@ -213,10 +240,10 @@ describe("register(ctx)", () => {
   it("the sync-bootstrap adapter hydrates through the host CRM lookup at call time", async () => {
     const provider = makeObjectsProvider();
     const getContact = vi.fn(async () => ({ name: "Ada", email: "ada@example.com" }));
-    const { ctx, registered } = makeCtx({
-      getObjectsProvider: () => provider,
-      lookupCrmProvider: (id: string) => (id === "twenty" ? { getContact, getAccount: vi.fn() } : null),
-    });
+    const { ctx, registered } = makeCtx(
+      { getObjectsProvider: () => provider },
+      chosenCrm({ ...fullCrmImpl(), getContact, getAccount: vi.fn() }),
+    );
     register(ctx);
     const bootstrap = registered.get("crm-sync-bootstrap")?.[0]?.impl as {
       ensureSyncRegistrations(): void;

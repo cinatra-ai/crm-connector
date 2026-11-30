@@ -35,6 +35,6 @@ describe("crm-connector facade — contract shape", () => {
 
   it("returns null when the looked-up provider isn't registered", () => {
     _resetCrmProviderRegistry();
-    expect(lookupCrmProvider("twenty")).toBeNull();
+    expect(lookupCrmProvider("unregistered-stub")).toBeNull();
   });
 });

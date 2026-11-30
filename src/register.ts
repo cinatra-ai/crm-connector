@@ -41,9 +41,10 @@
 // HOST-PEER HYGIENE (host-peer-value-import ban): this serverEntry graph
 // imports the SDK TYPE-ONLY and reaches only the dependency-light leaf
 // modules (object-type-definitions / pointer-writer-core /
-// twenty-to-graphiti-core / deps). The objects provider and the CRM provider
-// lookup arrive as VALUES through the `@cinatra-ai/host:objects-integration`
-// host service in the capability registry — never via an SDK value import.
+// twenty-to-graphiti-core / deps). The objects provider arrives as a VALUE through
+// the `@cinatra-ai/host:objects-integration` host service in the capability
+// registry; the chosen CRM provider arrives through `ctx.capabilities` — never
+// via an SDK value import.
 
 import type {
   ExtensionHostContext,
@@ -51,7 +52,11 @@ import type {
   ObjectsProvider,
   CrmConnector,
 } from "@cinatra-ai/sdk-extensions";
-import { registerCrmConnector } from "./deps";
+import {
+  registerCrmConnector,
+  resolveChosenCrmProvider,
+  type CrmProviderMember,
+} from "./deps";
 import { CRM_OBJECT_TYPE_DEFINITIONS } from "./integration/object-type-definitions";
 import {
   buildPointerActorFromIds,
@@ -72,10 +77,11 @@ export function register(ctx: ExtensionHostContext): void {
   const svc = () => hostObjectsIntegration(ctx);
   const objectsProvider = (): ObjectsProvider | null => svc()?.getObjectsProvider() ?? null;
 
-  // Single-provider resolution chain (mirrors the facade's resolveProvider):
-  // today every CRM op resolves to "twenty" — the only registered provider.
-  const lookupProvider = (): CrmConnector | null =>
-    (svc()?.lookupCrmProvider("twenty") as CrmConnector | null) ?? null;
+  // The chosen CRM provider, asked of the host on every call (the same
+  // resolution the facade uses). A missing, ambiguous or malformed choice
+  // throws an error that tells the administrator what to do.
+  const lookupProvider = (members: readonly CrmProviderMember[]): CrmConnector =>
+    resolveChosenCrmProvider(ctx.capabilities, members);
 
   const registerObjectTypes = (): void => {
     const provider = objectsProvider();
@@ -97,20 +103,8 @@ export function register(ctx: ExtensionHostContext): void {
           }
           return p.addGraphitiEpisodeForObject(input);
         },
-        getAccount: async (id) => {
-          const crm = lookupProvider();
-          if (!crm) {
-            throw new Error(`${PACKAGE_NAME}: no CRM provider registered (twenty inactive?)`);
-          }
-          return crm.getAccount({ id });
-        },
-        getContact: async (id) => {
-          const crm = lookupProvider();
-          if (!crm) {
-            throw new Error(`${PACKAGE_NAME}: no CRM provider registered (twenty inactive?)`);
-          }
-          return crm.getContact({ id });
-        },
+        getAccount: async (id) => lookupProvider(["getAccount"]).getAccount({ id }),
+        getContact: async (id) => lookupProvider(["getContact"]).getContact({ id }),
       }),
     );
   };
@@ -151,24 +145,17 @@ export function register(ctx: ExtensionHostContext): void {
   // export. Deliberately NARROW (least privilege — the getNangoClient/
   // shellTools precedent): exactly the read member the host consumes;
   // mutation members are NOT exposed through the capability registry.
-  // Resolution policy mirrors facade.ts:resolveProvider (single-provider
-  // "twenty" today) via the host objects-integration service's lookup (a
-  // VALUE arriving through ctx.capabilities — SDK imports stay type-only);
-  // a missing provider throws descriptively — never a silent empty result
-  // (the HOST consumer owns its degraded-to-empty policy).
+  // Resolution policy is the facade's: the provider the host has chosen for
+  // the `crm-provider` capability (ctx.capabilities — SDK imports stay
+  // type-only); a missing, ambiguous or malformed choice throws an error that
+  // tells the administrator what to do — never a silent empty result (the
+  // HOST consumer owns its degraded-to-empty policy).
   const listReaderImpl = {
     searchLists: async (input: {
       query: string;
       objectType?: "contact" | "account";
     }): Promise<CrmList[]> => {
-      const provider = lookupProvider();
-      if (!provider) {
-        throw new Error(
-          `${PACKAGE_NAME}: no CRM provider registered (twenty inactive?). ` +
-            `Activate a CRM provider extension before using the crm-list-reader capability.`,
-        );
-      }
-      return provider.searchLists(input);
+      return lookupProvider(["searchLists"]).searchLists(input);
     },
   };
   ctx.capabilities.registerProvider("crm-list-reader", {
@@ -201,6 +188,7 @@ export function register(ctx: ExtensionHostContext): void {
     registerCrmConnector({
       getActor: () => ctx.authSession.getActor(),
       enqueueJob: (jobName, payload, opts) => ctx.jobs.enqueue(jobName, payload, opts),
+      resolveCrmProvider: () => resolveChosenCrmProvider(ctx.capabilities),
     });
   }
 
