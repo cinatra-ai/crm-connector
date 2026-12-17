@@ -301,6 +301,20 @@ function jsonResult<T>(value: T) {
   };
 }
 
+// cinatra#4515: a registration states whether its tool acts outward on a
+// person's behalf. The eight tools that only read state `outward: "none"`:
+// `crm_contact_search`, `crm_contact_get`, `crm_contact_find_by_email`,
+// `crm_account_search`, `crm_account_get`, `crm_list_search`, `crm_list_get` and
+// `crm_list_members_get` each call one search, get or find method of the chosen
+// CRM provider through the facade and write nothing, in the provider or in this
+// instance (no pointer row). The seven tools that create or change a record or a
+// list state nothing here yet. The statement lets the host tell "does not act
+// outward" from "nothing stated". It is a statement, not a permission: the host
+// still decides the tool by its own rules. A host older than SDK ABI 2.9.0
+// cannot read the value and holds the tool during an agent run. Spread from a
+// constant so an SDK config type without the field still accepts it.
+const NO_OUTWARD = { outward: "none" as const };
+
 export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): void {
   // --------- Contacts (5 primitives) ---------
   server.registerTool(
@@ -309,6 +323,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_contact_search",
       description: "Search CRM contacts by free-text query. Provider-agnostic facade.",
       inputSchema: SearchSchema,
+      ...NO_OUTWARD,
     },
     async (raw) => jsonResult(await crmFacade.contact.search(SearchSchema.parse(raw))),
   );
@@ -318,6 +333,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_contact_get",
       description: "Get a CRM contact by id.",
       inputSchema: ContactIdSchema,
+      ...NO_OUTWARD,
     },
     async (raw) => jsonResult(await crmFacade.contact.get(ContactIdSchema.parse(raw))),
   );
@@ -354,6 +370,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_contact_find_by_email",
       description: "Find a CRM contact by email address.",
       inputSchema: FindByEmailSchema,
+      ...NO_OUTWARD,
     },
     async (raw) => jsonResult(await crmFacade.contact.findByEmail(FindByEmailSchema.parse(raw))),
   );
@@ -365,6 +382,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_account_search",
       description: "Search CRM accounts by free-text query.",
       inputSchema: SearchSchema,
+      ...NO_OUTWARD,
     },
     async (raw) => jsonResult(await crmFacade.account.search(SearchSchema.parse(raw))),
   );
@@ -374,6 +392,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_account_get",
       description: "Get a CRM account by id.",
       inputSchema: AccountIdSchema,
+      ...NO_OUTWARD,
     },
     async (raw) => jsonResult(await crmFacade.account.get(AccountIdSchema.parse(raw))),
   );
@@ -411,6 +430,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_list_search",
       description: "Search CRM lists (Twenty Views, HubSpot Lists, etc.). Provider-agnostic.",
       inputSchema: ListSearchSchema,
+      ...NO_OUTWARD,
     },
     async (raw) => jsonResult(await crmFacade.list.search(ListSearchSchema.parse(raw))),
   );
@@ -420,6 +440,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_list_get",
       description: "Get a CRM list by id.",
       inputSchema: ListIdSchema,
+      ...NO_OUTWARD,
     },
     async (raw) => jsonResult(await crmFacade.list.get(ListIdSchema.parse(raw))),
   );
@@ -438,6 +459,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_list_members_get",
       description: "List the contact + account ids belonging to a CRM list.",
       inputSchema: ListMembersGetSchema,
+      ...NO_OUTWARD,
     },
     async (raw) => jsonResult(await crmFacade.list.membersGet(ListMembersGetSchema.parse(raw))),
   );
