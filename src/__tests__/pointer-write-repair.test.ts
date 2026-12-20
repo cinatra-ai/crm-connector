@@ -47,11 +47,9 @@ vi.mock("../facade", () => ({ crmFacade: {} }));
 vi.mock("../integration/register-object-types", () => ({
   registerCrmObjectTypes: vi.fn(),
 }));
-vi.mock("../sync-adapters/twenty-to-graphiti-adapter", () => ({
-  registerCrmObjectSyncAdapters: vi.fn(),
-}));
 
 import {
+  createCrmModule,
   writeAccountPointer,
   writeContactPointer,
   writePointerByType,
@@ -315,5 +313,21 @@ describe("pointer-write durable repair", () => {
     } finally {
       writeSpy.mockRestore();
     }
+  });
+});
+
+describe("createCrmModule (cinatra#6463)", () => {
+  it("registers no object-sync adapter: nothing copies CRM records into the knowledge graph", () => {
+    const registerSyncAdapter = vi.fn();
+    _resetObjectsProviderForTests();
+    setObjectsProvider({
+      saveObject: objectsSaveMock,
+      registerObjectType: vi.fn(),
+      registerSyncAdapter,
+      addGraphitiEpisodeForObject: vi.fn(),
+    });
+    const crmModule = createCrmModule();
+    expect(typeof crmModule.registerCapabilities).toBe("function");
+    expect(registerSyncAdapter).not.toHaveBeenCalled();
   });
 });

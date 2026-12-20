@@ -7,9 +7,6 @@ vi.mock("../facade", () => ({ crmFacade: {} }));
 vi.mock("../integration/register-object-types", () => ({
   registerCrmObjectTypes: vi.fn(),
 }));
-vi.mock("../sync-adapters/twenty-to-graphiti-adapter", () => ({
-  registerCrmObjectSyncAdapters: vi.fn(),
-}));
 
 import { registerCrmConnectorPrimitives } from "../mcp/module";
 
