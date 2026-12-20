@@ -11,7 +11,6 @@ import {
   buildPointerActorFromIds,
   writeCrmPointerWith,
 } from "../integration/pointer-writer-core";
-import { registerCrmObjectSyncAdapters } from "../sync-adapters/twenty-to-graphiti-adapter";
 
 import type { ExtensionMcpToolServer } from "@cinatra-ai/sdk-extensions";
 import { requireCrmRequestActorResolver, requireObjectsProvider } from "@cinatra-ai/sdk-extensions";
@@ -32,11 +31,10 @@ const TWENTY_POINTER_REPAIR_JOB = "twenty-pointer-repair";
 
 // D8 — pointer-write-back. After every crm_account/contact create+update the
 // handlers persist a minimal pointer row in cinatra.objects via the in-process
-// `objects_save` handler. The outbox enqueue (atomic with the upsert) feeds
-// the Graphiti projector, which routes the adapter-owned CRM types through
-// `TwentyToGraphitiAdapter.export()` (in sync-adapters/twenty-to-graphiti-
-// adapter.ts) — hydrating the full record from Twenty before composing the
-// Graphiti episode. The crm-connector facade has no actor context of its own,
+// `objects_save` handler. The CRM stays the source of truth for the full
+// record: the pointer row carries only what the write itself set (type,
+// external id, name), and no record is fetched back from the CRM to copy it
+// into the knowledge graph. The crm-connector facade has no actor context of its own,
 // so the actor is built from the host-bound CRM request-actor resolver
 // (`requireCrmRequestActorResolver().getActor()`, the SDK DI slot the host wires
 // to the MCP request store) — obtaining orgId/userId/platformRole from the same
@@ -490,16 +488,11 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
 }
 
 // Factory matching the connector convention used by src/lib/mcp-server.ts.
-// Registers the CRM object types (account / contact / list) AND the
-// TwentyToGraphitiAdapter at construction. The MCP-server boot path runs this
-// when building the modules list; the BullMQ worker also calls
-// registerCrmObjectSyncAdapters() at its own boot so the projector (which the
-// worker imports directly from @cinatra-ai/objects/graphiti-projector) can
-// route adapter-owned CRM types to the adapter. Both registrations are
-// idempotent (replace-by-id).
+// Registers the CRM object types (account / contact / list) at construction.
+// The MCP-server boot path runs this when building the modules list. The
+// registration is idempotent (replace-by-id).
 export function createCrmModule() {
   registerCrmObjectTypes();
-  registerCrmObjectSyncAdapters();
   return {
     registerCapabilities: registerCrmConnectorPrimitives,
   };

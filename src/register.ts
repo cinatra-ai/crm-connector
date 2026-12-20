@@ -12,11 +12,6 @@
 //     PROBE runs this register against an inert recorder but with REAL
 //     capability READS — an eager call here would mutate live registries
 //     mid-probe).
-//   - `crm-sync-bootstrap`: the host's graphiti-projection-repair cycle
-//     re-ensures the Twenty→Graphiti object-sync adapter is registered before
-//     EACH outbox pass (the ensure runs inside the same cycle, ahead of
-//     processProjectionOutbox), so pending rows across a restart are routable
-//     from the first cycle. Replace-by-id idempotent everywhere.
 //   - `crm-pointer-writer`: the host's twenty-pointer-repair job writes CRM
 //     pointer rows through this impl. The impl owns the
 //     register-types-before-write ordering (the objects_save classifier
@@ -40,8 +35,7 @@
 //
 // HOST-PEER HYGIENE (host-peer-value-import ban): this serverEntry graph
 // imports the SDK TYPE-ONLY and reaches only the dependency-light leaf
-// modules (object-type-definitions / pointer-writer-core /
-// twenty-to-graphiti-core / deps). The objects provider arrives as a VALUE through
+// modules (object-type-definitions / pointer-writer-core / deps). The objects provider arrives as a VALUE through
 // the `@cinatra-ai/host:objects-integration` host service in the capability
 // registry; the chosen CRM provider arrives through `ctx.capabilities` — never
 // via an SDK value import.
@@ -63,7 +57,6 @@ import {
   writeCrmPointerWith,
   type CrmPointerPayload,
 } from "./integration/pointer-writer-core";
-import { makeTwentyToGraphitiAdapter } from "./sync-adapters/twenty-to-graphiti-core";
 import type { CrmList } from "./contract";
 
 const PACKAGE_NAME = "@cinatra-ai/crm-connector";
@@ -91,32 +84,9 @@ export function register(ctx: ExtensionHostContext): void {
     }
   };
 
-  const ensureSyncRegistrations = (): void => {
-    const provider = objectsProvider();
-    if (!provider) return;
-    provider.registerSyncAdapter(
-      makeTwentyToGraphitiAdapter({
-        addGraphitiEpisodeForObject: (input) => {
-          const p = objectsProvider();
-          if (!p) {
-            throw new Error(`${PACKAGE_NAME}: host objects surface is not wired`);
-          }
-          return p.addGraphitiEpisodeForObject(input);
-        },
-        getAccount: async (id) => lookupProvider(["getAccount"]).getAccount({ id }),
-        getContact: async (id) => lookupProvider(["getContact"]).getContact({ id }),
-      }),
-    );
-  };
-
   ctx.capabilities.registerProvider("object-type-registrar", {
     packageName: PACKAGE_NAME,
     impl: { registerObjectTypes },
-  });
-
-  ctx.capabilities.registerProvider("crm-sync-bootstrap", {
-    packageName: PACKAGE_NAME,
-    impl: { ensureSyncRegistrations },
   });
 
   ctx.capabilities.registerProvider("crm-pointer-writer", {
@@ -198,11 +168,9 @@ export function register(ctx: ExtensionHostContext): void {
   //      failure — this body cannot perform I/O;
   //   2. the hot-update PROBE runs register(ctx) with inert registration
   //      sinks but REAL capability reads — an eager
-  //      registerObjectTypes()/ensureSyncRegistrations() call would mutate
+  //      registerObjectTypes() call would mutate
   //      the live object registries mid-probe (and the deps-slot binding
   //      above is probe-gated for the same live-state reason);
   //   3. every consumer self-ensures: registerAllObjectTypes() runs the
-  //      registrar loop before relying on the types, and the
-  //      graphiti-projection-repair cycle runs the sync bootstrap ahead of
-  //      every outbox pass.
+  //      registrar loop before relying on the types.
 }

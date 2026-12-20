@@ -19,11 +19,3 @@ export { registerCrmConnectorPrimitives, writePointerByType } from "./mcp/module
 // path (which may fail in a worker without an LLM provider configured, or
 // misclassify the minimal pointer row).
 export { registerCrmObjectTypes } from "./integration/register-object-types";
-// D8 — Twenty→Graphiti sync adapter registration. Re-exported here so the
-// BullMQ worker boot path (src/lib/background-jobs.ts) can register the
-// adapter into the shared registry before processProjectionOutbox runs;
-// the MCP-server boot path registers the same adapter via createCrmModule().
-export {
-  registerCrmObjectSyncAdapters,
-  twentyToGraphitiAdapter,
-} from "./sync-adapters/twenty-to-graphiti-adapter";
