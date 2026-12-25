@@ -142,7 +142,7 @@ describe("register(ctx)", () => {
     (registered.get("object-type-registrar")?.[0]?.impl as { registerObjectTypes(): void }).registerObjectTypes();
     await (registered.get("crm-pointer-writer")?.[0]?.impl as {
       writePointer(p: unknown): Promise<void>;
-    }).writePointer({ type: "contact", externalId: "tw-1", name: "Ada", orgId: "org-1", userId: "user-1" });
+    }).writePointer({ type: "contact", externalId: "tw-1", name: "Ada", providerId: "@example/crm-provider-one", workspaceId: "ws-1", orgId: "org-1", userId: "user-1" });
     await (registered.get("crm-list-reader")?.[0]?.impl as {
       searchLists(input: { query: string }): Promise<unknown[]>;
     }).searchLists({ query: "" });
@@ -211,7 +211,13 @@ describe("register(ctx)", () => {
       calls.push("save");
       const r = req as { typeHint: string; actor: Record<string, unknown>; rawData: unknown };
       expect(r.typeHint).toBe("@cinatra-ai/entity-contacts:contact");
-      expect(r.rawData).toEqual({ type: "contact", external_id: "tw-9", name: "Ada" });
+      expect(r.rawData).toEqual({
+        type: "contact",
+        external_id: "tw-9",
+        external_source: "@example/crm-provider-one",
+        external_workspace: "ws-1",
+        name: "Ada",
+      });
       expect(r.actor.orgId).toBe("org-1");
       expect(r.actor.organizationId).toBe("org-1");
       expect(r.actor.userId).toBe("user-1");
@@ -236,6 +242,8 @@ describe("register(ctx)", () => {
       type: "contact",
       externalId: "tw-9",
       name: "Ada",
+      providerId: "@example/crm-provider-one",
+      workspaceId: "ws-1",
       orgId: "org-1",
       userId: "user-1",
     });

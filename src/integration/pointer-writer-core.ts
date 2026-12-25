@@ -15,8 +15,13 @@ import { CRM_OBJECT_TYPE_DEFINITIONS } from "./object-type-definitions";
  *  provider does not name one). Both are opaque values here. */
 export type CrmOrigin = { providerId: string; workspaceId: string | null };
 
-/** An entry of a repair job names no CRM yet; the row then stores none. */
-export type CrmPointerPayload = Partial<CrmOrigin> & {
+/** Whether a value names a workspace. Used for the provider's answer and for an
+ *  entry to store, so a repair cannot store what the first write would refuse. */
+export function namesWorkspace(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+export type CrmPointerPayload = CrmOrigin & {
   type: "account" | "contact";
   externalId: string;
   name: string;
@@ -87,14 +92,20 @@ export function crmPointerTypeHint(type: "account" | "contact"): string {
  * hits the static entry — the register-before-write ordering is owned here,
  * never by the caller.
  *
- * The CRM of the record comes from the payload only; the writer never asks which
- * provider is chosen now.
+ * The CRM of the record comes from the payload only. The writer never asks which
+ * provider is chosen now: a repair can run after the choice or the workspace has
+ * changed, and the record still belongs to the CRM that accepted it. A payload
+ * without one is refused: the save replaces the whole row, so it would remove the
+ * CRM that an earlier write recorded.
  */
 export async function writeCrmPointerWith(
   provider: ObjectsProvider,
   payload: CrmPointerPayload,
   actor: Record<string, unknown>,
 ): Promise<void> {
+  if (!payload.providerId?.trim() || (payload.workspaceId !== null && !namesWorkspace(payload.workspaceId))) {
+    throw new Error("[crm-connector] an entry without the CRM it belongs to is not written");
+  }
   for (const definition of CRM_OBJECT_TYPE_DEFINITIONS) {
     provider.registerObjectType(definition);
   }
@@ -103,8 +114,8 @@ export async function writeCrmPointerWith(
     rawData: {
       type: payload.type,
       external_id: payload.externalId,
-      ...(payload.providerId ? { external_source: payload.providerId } : {}),
-      ...(payload.providerId && payload.workspaceId ? { external_workspace: payload.workspaceId } : {}),
+      external_source: payload.providerId,
+      ...(payload.workspaceId === null ? {} : { external_workspace: payload.workspaceId }),
       name: payload.name,
     },
     actor,

@@ -1,8 +1,9 @@
 // Every stored contact and company records the CRM that accepted it: the
 // provider the host had chosen and that provider's own workspace id. These
 // tests go through register(ctx) and the registered tools with made-up providers,
-// because the value must be fixed before the write.
+// because the value must be fixed before the write and must survive a later repair.
 
+import { inspect } from "node:util";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   _resetObjectsProviderForTests,
@@ -170,7 +171,8 @@ describe("a written contact or company records its CRM", () => {
     const logged = log.mock.calls.map(([line]) => String(line)).join("");
     log.mockRestore();
     expect((failure as Error).message).not.toMatch(/not-for-callers|crm\.example/);
-    expect((failure as Error).cause).toBe(original);
+    // The host may print the whole error, so the original must not hang on it.
+    expect(inspect(failure)).not.toMatch(/not-for-callers|crm\.example/);
     expect(logged).toContain("Error ECONNREFUSED");
     expect(logged).not.toMatch(/not-for-callers|crm\.example/);
   });
@@ -210,6 +212,52 @@ describe("a written contact or company records its CRM", () => {
     activate(crm);
     await expect(callTool("crm_contact_create", { name: "Ada" })).rejects.toThrow(/nothing was written.*describeWorkspace/);
     expect(crm.createContact).not.toHaveBeenCalled();
+    expect(saveObject).not.toHaveBeenCalled();
+  });
+});
+
+describe("the repair job keeps the CRM of the first write", () => {
+  it.each(WRITES)("%s: stores exactly what the first write would have stored, after the choice has changed", async (tool, input) => {
+    const writer = activate();
+    saveObject.mockRejectedValueOnce(new Error("database not reachable"));
+    await callTool(tool, input);
+    const firstWrite = saveObject.mock.calls[0]![0];
+    // The queue keeps the payload as JSON.
+    const queued = JSON.parse(JSON.stringify(enqueueJob.mock.calls[0]![1]));
+
+    resolveChosenProvider.mockClear().mockReturnValue({ kind: "chosen", providerId: TWO });
+    await writer.writePointer(queued);
+
+    const repair = saveObject.mock.calls[1]![0];
+    expect(repair.typeHint).toBe(firstWrite.typeHint);
+    expect(repair.rawData).toEqual(firstWrite.rawData);
+    expect(repair.actor).toEqual(firstWrite.actor);
+    expect(repair.actor).toMatchObject({ orgId: "org-1", userId: "user-7" });
+    expect(repair.rawData).toMatchObject({ external_source: ONE, external_workspace: "ws-1" });
+    expect(resolveChosenProvider).not.toHaveBeenCalled();
+  });
+
+  it("fails so that the queue tries again, and writes the same entry on the next try", async () => {
+    const writer = activate();
+    const queued = {
+      type: "contact", externalId: "7", name: "Ada",
+      providerId: ONE, workspaceId: "ws-1", orgId: "org-1", userId: null,
+    };
+    saveObject.mockRejectedValueOnce(new Error("database not reachable"));
+    await expect(writer.writePointer(queued)).rejects.toThrow("database not reachable");
+    await writer.writePointer(queued);
+    expect(saveObject.mock.calls[1]![0]).toEqual(saveObject.mock.calls[0]![0]);
+  });
+
+  it("refuses an entry that names no CRM, because the save would remove a recorded one", async () => {
+    const writer = activate();
+    const entry = { type: "contact", externalId: "7", name: "Ada", orgId: "org-1" };
+    await expect(writer.writePointer(entry)).rejects.toThrow(/without the CRM/);
+    // Not stated is not the same as null, which says that the CRM has no workspaces.
+    await expect(writer.writePointer({ ...entry, providerId: ONE })).rejects.toThrow(/without the CRM/);
+    for (const [providerId, workspaceId] of [[ONE, ""], [ONE, " "], [" ", "ws-1"], [" ", null]]) {
+      await expect(writer.writePointer({ ...entry, providerId, workspaceId })).rejects.toThrow(/without the CRM/);
+    }
     expect(saveObject).not.toHaveBeenCalled();
   });
 });

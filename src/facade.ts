@@ -2,7 +2,8 @@ import "server-only";
 
 import type { CrmConnector, CrmContact, CrmAccount, CrmList, CrmListMembership } from "./contract";
 import { CRM_PROVIDER_ERRORS, getCrmDeps, type ChosenCrmProvider } from "./deps";
-import type { CrmOrigin } from "./integration/pointer-writer-core";
+import { errorKind } from "./error-kind";
+import { namesWorkspace, type CrmOrigin } from "./integration/pointer-writer-core";
 
 // The facade asks the host, through the connector's bound deps, which CRM
 // provider the instance has chosen, and calls that provider. It names no
@@ -19,22 +20,10 @@ function resolveProvider(_instanceId?: string): CrmConnector {
  *  package also compiles against a host whose contract does not have it yet. */
 type MayDescribeWorkspace = { describeWorkspace?(): Promise<{ workspaceId: string }> };
 
-/** The class and code of an error, for the log. Its text may hold connection
- *  details, so it is not written there. */
-function errorKind(err: unknown): string {
-  try {
-    const { name, code } = (err ?? {}) as { name?: unknown; code?: unknown };
-    const parts = [name, code].map(String).filter((part) => /^-?\w{1,60}$/.test(part) && part !== "undefined");
-    return parts.join(" ") || "unknown error";
-  } catch {
-    return "unknown error"; // an error whose own fields throw
-  }
-}
-
 /** The CRM a write goes to. A provider without the member has no workspace to name;
  *  any other provider that cannot name one stops the call before anything is
- *  written. The caller gets a plain reason; the provider's own error stays the
- *  `cause`, because its text may hold connection details. */
+ *  written. The caller gets a plain reason and the log the kind of the provider's own
+ *  error. That error is not passed on as `cause` either: the host may print it whole. */
 async function originOf({ providerId, crm }: ChosenCrmProvider): Promise<CrmOrigin> {
   let hasMember = true;
   let isFunction = false;
@@ -51,13 +40,13 @@ async function originOf({ providerId, crm }: ChosenCrmProvider): Promise<CrmOrig
     process.stderr.write(
       `[crm-connector] the CRM provider "${providerId}" failed to name its workspace: ${errorKind(err)}\n`,
     );
-    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "the question failed"), { cause: err });
+    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "the question failed"));
   }
   if (!hasMember) return { providerId, workspaceId: null };
   if (!isFunction) {
     throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "its member describeWorkspace is not a function"));
   }
-  if (typeof workspaceId !== "string" || workspaceId.trim() === "") {
+  if (!namesWorkspace(workspaceId)) {
     throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "its answer names none"));
   }
   return { providerId, workspaceId };
