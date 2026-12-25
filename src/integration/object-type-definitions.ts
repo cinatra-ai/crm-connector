@@ -51,6 +51,10 @@ const accountObjectType: ObjectTypeDefinition = {
     type: z.literal("account"),
     // Twenty CRM id — the substrate's identity key when present.
     external_id: z.string().optional(),
+    // The CRM the id belongs to: the provider's package name and that provider's
+    // own workspace id. Together with `external_id` they are the row's identity.
+    external_source: z.string().optional(),
+    external_workspace: z.string().optional(),
     // Optional discovery / enrichment hints that survive on the pointer.
     // Twenty-sourced writes (D8) leave these unset; the host-side
     // discovery agents may populate them before the Twenty round-trip.
@@ -131,6 +135,10 @@ const contactObjectType: ObjectTypeDefinition = {
     type: z.literal("contact"),
     // Twenty CRM id — the substrate's identity key when present.
     external_id: z.string().optional(),
+    // The CRM the id belongs to: the provider's package name and that provider's
+    // own workspace id. Together with `external_id` they are the row's identity.
+    external_source: z.string().optional(),
+    external_workspace: z.string().optional(),
     // Optional discovery / enrichment hints that survive on the pointer.
     title: z.string().optional(),
     email: z.string().optional(),

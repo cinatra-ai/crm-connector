@@ -56,6 +56,9 @@ import {
 } from "../mcp/module";
 import { registerCrmConnector, _resetCrmDepsForTests } from "../deps";
 
+/** The CRM that accepted the record; every write carries it. */
+const ORIGIN = { providerId: "@example/crm-provider-one", workspaceId: "ws-1" };
+
 beforeEach(() => {
   objectsSaveMock.mockReset();
   enqueueMock.mockReset();
@@ -89,7 +92,7 @@ beforeEach(() => {
 describe("pointer-write durable repair", () => {
   it("success path: writePointerByType calls objects_save once with the right shape and does NOT enqueue", async () => {
     objectsSaveMock.mockResolvedValueOnce(undefined);
-    await writePointerByType({ type: "account", externalId: "twenty-a-1", name: "Acme" });
+    await writePointerByType({ ...ORIGIN, type: "account", externalId: "twenty-a-1", name: "Acme" });
     expect(objectsSaveMock).toHaveBeenCalledOnce();
     const call = objectsSaveMock.mock.calls[0]![0];
     expect(call).toMatchObject({
@@ -101,7 +104,7 @@ describe("pointer-write durable repair", () => {
 
   it("contact success path uses the contact typeHint", async () => {
     objectsSaveMock.mockResolvedValueOnce(undefined);
-    await writePointerByType({ type: "contact", externalId: "twenty-c-2", name: "Alice" });
+    await writePointerByType({ ...ORIGIN, type: "contact", externalId: "twenty-c-2", name: "Alice" });
     const call = objectsSaveMock.mock.calls[0]![0];
     expect(call.typeHint).toBe("@cinatra-ai/entity-contacts:contact");
   });
@@ -113,7 +116,7 @@ describe("pointer-write durable repair", () => {
     await writeAccountPointer({
       id: "twenty-a-77",
       name: "Acme",
-    } as never);
+    } as never, ORIGIN);
 
     expect(enqueueMock).toHaveBeenCalledOnce();
     const [jobName, payload, options] = enqueueMock.mock.calls[0]!;
@@ -126,6 +129,7 @@ describe("pointer-write durable repair", () => {
       type: "account",
       externalId: "twenty-a-77",
       name: "Acme",
+      ...ORIGIN,
       orgId: "org-1",
       userId: "user-7",
     });
@@ -142,13 +146,14 @@ describe("pointer-write durable repair", () => {
     await writeContactPointer({
       id: "twenty-c-99",
       name: "Bob",
-    } as never);
+    } as never, ORIGIN);
 
     expect(enqueueMock).toHaveBeenCalledOnce();
     expect(enqueueMock.mock.calls[0]![1]).toEqual({
       type: "contact",
       externalId: "twenty-c-99",
       name: "Bob",
+      ...ORIGIN,
       orgId: "org-1",
       userId: "user-7",
     });
@@ -169,6 +174,7 @@ describe("pointer-write durable repair", () => {
     objectsSaveMock.mockResolvedValueOnce(undefined);
 
     await writePointerByType({
+      ...ORIGIN,
       type: "account",
       externalId: "twenty-a-77",
       name: "Acme",
@@ -194,6 +200,7 @@ describe("pointer-write durable repair", () => {
     objectsSaveMock.mockResolvedValueOnce(undefined);
 
     await writePointerByType({
+      ...ORIGIN,
       type: "contact",
       externalId: "twenty-c-1",
       name: "Charlie",
@@ -219,6 +226,7 @@ describe("pointer-write durable repair", () => {
     objectsSaveMock.mockResolvedValueOnce(undefined);
 
     await writePointerByType({
+      ...ORIGIN,
       type: "account",
       externalId: "twenty-a-77",
       name: "Acme",
@@ -240,6 +248,7 @@ describe("pointer-write durable repair", () => {
     objectsSaveMock.mockResolvedValueOnce(undefined);
 
     await writePointerByType({
+      ...ORIGIN,
       type: "contact",
       externalId: "twenty-c-99",
       name: "Bob",
@@ -287,7 +296,7 @@ describe("pointer-write durable repair", () => {
       // The contract: the parent crm_*_create/update must not bounce a
       // known-good Twenty mutation back to the caller.
       await expect(
-        writeAccountPointer({ id: "twenty-a-x", name: "Lost" } as never),
+        writeAccountPointer({ id: "twenty-a-x", name: "Lost" } as never, ORIGIN),
       ).resolves.toBeUndefined();
 
       // The structured fallback line is the durability backstop when
@@ -304,6 +313,7 @@ describe("pointer-write durable repair", () => {
         type: "account",
         externalId: "twenty-a-x",
         name: "Lost",
+        ...ORIGIN,
         orgId: "org-1",
         userId: "user-7",
         inlineCause: "DB transient",

@@ -74,7 +74,7 @@ export function register(ctx: ExtensionHostContext): void {
   // resolution the facade uses). A missing, ambiguous or malformed choice
   // throws an error that tells the administrator what to do.
   const lookupProvider = (members: readonly CrmProviderMember[]): CrmConnector =>
-    resolveChosenCrmProvider(ctx.capabilities, members);
+    resolveChosenCrmProvider(ctx.capabilities, members).crm;
 
   const registerObjectTypes = (): void => {
     const provider = objectsProvider();

@@ -1,7 +1,8 @@
 import "server-only";
 
 import type { CrmConnector, CrmContact, CrmAccount, CrmList, CrmListMembership } from "./contract";
-import { getCrmDeps } from "./deps";
+import { CRM_PROVIDER_ERRORS, getCrmDeps, type ChosenCrmProvider } from "./deps";
+import type { CrmOrigin } from "./integration/pointer-writer-core";
 
 // The facade asks the host, through the connector's bound deps, which CRM
 // provider the instance has chosen, and calls that provider. It names no
@@ -11,7 +12,40 @@ import { getCrmDeps } from "./deps";
 // host instance, not per connector instance.
 
 function resolveProvider(_instanceId?: string): CrmConnector {
-  return getCrmDeps().resolveCrmProvider();
+  return getCrmDeps().resolveCrmProvider().crm;
+}
+
+/** The optional contract member that names the workspace. Spelled out here so this
+ *  package also compiles against a host whose contract does not have it yet. */
+type MayDescribeWorkspace = { describeWorkspace?(): Promise<{ workspaceId: string }> };
+
+/** The CRM a write goes to. A provider without the member has no workspace to name;
+ *  one that has it and cannot answer stops the call before anything is written. */
+async function originOf({ providerId, crm }: ChosenCrmProvider): Promise<CrmOrigin> {
+  const provider = crm as CrmConnector & MayDescribeWorkspace;
+  if (typeof provider.describeWorkspace !== "function") return { providerId, workspaceId: null };
+  let workspaceId: unknown;
+  try {
+    workspaceId = (await provider.describeWorkspace())?.workspaceId;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, reason), { cause: err });
+  }
+  if (typeof workspaceId !== "string" || workspaceId.trim() === "") {
+    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "its answer names none"));
+  }
+  return { providerId, workspaceId };
+}
+
+/** A written record together with the CRM that accepted it. */
+export type CrmWritten<T> = { record: T; origin: CrmOrigin };
+
+/** One write: the provider is found ONCE, names its workspace, then takes the write,
+ *  so the recorded CRM is the one that holds the record. */
+async function writeTo<T>(write: (crm: CrmConnector) => Promise<T>): Promise<CrmWritten<T>> {
+  const chosen = getCrmDeps().resolveCrmProvider();
+  const origin = await originOf(chosen);
+  return { record: await write(chosen.crm), origin };
 }
 
 export const crmFacade = {
@@ -20,10 +54,10 @@ export const crmFacade = {
       resolveProvider(instanceId).searchContacts(input),
     get: (input: { id: string }, instanceId?: string): Promise<CrmContact | null> =>
       resolveProvider(instanceId).getContact(input),
-    create: (input: Omit<CrmContact, "id" | "cinatraObjectId">, instanceId?: string): Promise<CrmContact> =>
-      resolveProvider(instanceId).createContact(input),
-    update: (input: { id: string; patch: Partial<CrmContact> }, instanceId?: string): Promise<CrmContact> =>
-      resolveProvider(instanceId).updateContact(input),
+    create: (input: Omit<CrmContact, "id" | "cinatraObjectId">): Promise<CrmWritten<CrmContact>> =>
+      writeTo((crm) => crm.createContact(input)),
+    update: (input: { id: string; patch: Partial<CrmContact> }): Promise<CrmWritten<CrmContact>> =>
+      writeTo((crm) => crm.updateContact(input)),
     findByEmail: (input: { email: string }, instanceId?: string): Promise<CrmContact | null> =>
       resolveProvider(instanceId).findContactByEmail(input),
   },
@@ -32,10 +66,10 @@ export const crmFacade = {
       resolveProvider(instanceId).searchAccounts(input),
     get: (input: { id: string }, instanceId?: string): Promise<CrmAccount | null> =>
       resolveProvider(instanceId).getAccount(input),
-    create: (input: Omit<CrmAccount, "id" | "cinatraObjectId">, instanceId?: string): Promise<CrmAccount> =>
-      resolveProvider(instanceId).createAccount(input),
-    update: (input: { id: string; patch: Partial<CrmAccount> }, instanceId?: string): Promise<CrmAccount> =>
-      resolveProvider(instanceId).updateAccount(input),
+    create: (input: Omit<CrmAccount, "id" | "cinatraObjectId">): Promise<CrmWritten<CrmAccount>> =>
+      writeTo((crm) => crm.createAccount(input)),
+    update: (input: { id: string; patch: Partial<CrmAccount> }): Promise<CrmWritten<CrmAccount>> =>
+      writeTo((crm) => crm.updateAccount(input)),
   },
   list: {
     search: (input: { query: string; objectType?: "contact" | "account" }, instanceId?: string): Promise<CrmList[]> =>

@@ -60,8 +60,11 @@ export interface CrmConnectorDeps {
    *  members the facade calls. Resolved on every call; throws an error that
    *  tells the administrator what to do when there is none (see
    *  `resolveChosenCrmProvider`). */
-  resolveCrmProvider: () => CrmConnector;
+  resolveCrmProvider: () => ChosenCrmProvider;
 }
+
+/** The provider the host has chosen: the id the host knows it by, and its implementation. */
+export type ChosenCrmProvider = { providerId: string; crm: CrmConnector };
 
 // Anchor the deps slot on `globalThis` via a namespaced+versioned Symbol so the
 // activation-time registration (the connector's serverEntry `register(ctx)`,
@@ -178,17 +181,21 @@ export const CRM_PROVIDER_ERRORS = {
     `${ERROR_PREFIX} the chosen CRM provider "${providerId}" does not implement the CRM ` +
     `provider contract (missing: ${missing.join(", ")}). ` +
     `An administrator must update that provider extension or choose another CRM provider.`,
+  workspaceUnknown: (providerId: string, reason: string) =>
+    `${ERROR_PREFIX} nothing was written: the CRM provider "${providerId}" did not say which ` +
+    `workspace it is connected to (${reason}). ` +
+    `Try again. If it fails again, an administrator must check the connection of that provider.`,
 } as const;
 
 /**
- * The chosen CRM provider's implementation, checked for `members`. Throws the
+ * The chosen CRM provider, its implementation checked for `members`. Throws the
  * matching `CRM_PROVIDER_ERRORS` text for every case that is not "chosen,
  * present, and shaped as needed".
  */
 export function resolveChosenCrmProvider(
   capabilities: CrmCapabilitiesPort,
   members: readonly CrmProviderMember[] = CRM_FACADE_MEMBERS,
-): CrmConnector {
+): ChosenCrmProvider {
   if (typeof capabilities.resolveChosenProvider !== "function") {
     throw new Error(CRM_PROVIDER_ERRORS.hostTooOld);
   }
@@ -208,5 +215,5 @@ export function resolveChosenCrmProvider(
   if (missing.length > 0) {
     throw new Error(CRM_PROVIDER_ERRORS.wrongShape(answer.providerId, missing));
   }
-  return entry.impl as CrmConnector;
+  return { providerId: answer.providerId, crm: entry.impl as CrmConnector };
 }
