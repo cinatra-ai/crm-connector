@@ -118,13 +118,26 @@ describe("a written contact or company records its CRM", () => {
     expect(saveObject.mock.calls[0]![0].rawData.external_source).toBe(ONE);
   });
 
+  it.each(WRITES)("%s does not write while the workspace is not known", async (tool, input) => {
+    let answer!: (value: { workspaceId: string }) => void;
+    const describeWorkspace = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
+    activate(provider({ describeWorkspace }));
+    const call = callTool(tool, input);
+    await vi.waitFor(() => expect(describeWorkspace).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(order).toEqual([]);
+    answer({ workspaceId: "ws-1" });
+    await call;
+    expect(order).toEqual(["write"]);
+  });
+
   it("answers the caller with the record only", async () => {
     activate();
     const { structuredContent } = await callTool("crm_contact_create", { name: "Ada" });
     expect(structuredContent).toEqual({ id: "7", name: "Ada" });
   });
 
-  it("stores the provider alone when the provider cannot name a workspace", async () => {
+  it("stores the provider alone when the provider has no member that names a workspace", async () => {
     activate(provider({ describeWorkspace: undefined }));
     await callTool("crm_contact_create", { name: "Ada" });
     const { rawData } = saveObject.mock.calls[0]![0];
@@ -133,7 +146,7 @@ describe("a written contact or company records its CRM", () => {
   });
 
   it.each([
-    ["fails", vi.fn(async () => Promise.reject(new Error("upstream HTTP 503"))), /upstream HTTP 503/],
+    ["fails", vi.fn(async () => Promise.reject(new Error("upstream HTTP 503"))), /the question failed/],
     ["names none", vi.fn(async () => ({ workspaceId: " " })), /names none/],
   ])("writes nothing and says why when the question for the workspace %s", async (_case, describeWorkspace, why) => {
     const crm = provider({ describeWorkspace });
@@ -145,6 +158,27 @@ describe("a written contact or company records its CRM", () => {
     expect(crm.createContact).not.toHaveBeenCalled();
     expect(saveObject).not.toHaveBeenCalled();
     expect(enqueueJob).not.toHaveBeenCalled();
+  });
+
+  it("keeps the text of the provider's error out of the answer and the log", async () => {
+    const original = Object.assign(new Error("GET https://crm.example/?key=not-for-callers"), { code: "ECONNREFUSED" });
+    const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    activate(provider({ describeWorkspace: vi.fn(async () => Promise.reject(original)) }));
+    const failure = await callTool("crm_contact_create", { name: "Ada" }).catch((err: Error) => err);
+    const logged = log.mock.calls.map(([line]) => String(line)).join("");
+    log.mockRestore();
+    expect((failure as Error).message).not.toMatch(/not-for-callers|crm\.example/);
+    expect((failure as Error).cause).toBe(original);
+    expect(logged).toContain("Error ECONNREFUSED");
+    expect(logged).not.toMatch(/not-for-callers|crm\.example/);
+  });
+
+  it.each([null, "ws-1", {}])("writes nothing when the member is there but is no function (%j)", async (describeWorkspace) => {
+    const crm = provider({ describeWorkspace });
+    activate(crm);
+    await expect(callTool("crm_contact_create", { name: "Ada" })).rejects.toThrow(/missing: describeWorkspace/);
+    expect(crm.createContact).not.toHaveBeenCalled();
+    expect(saveObject).not.toHaveBeenCalled();
   });
 });
 

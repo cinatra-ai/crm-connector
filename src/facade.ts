@@ -19,17 +19,32 @@ function resolveProvider(_instanceId?: string): CrmConnector {
  *  package also compiles against a host whose contract does not have it yet. */
 type MayDescribeWorkspace = { describeWorkspace?(): Promise<{ workspaceId: string }> };
 
+/** The class and code of an error, for the log. Its text may hold connection
+ *  details, so it is not written there. */
+function errorKind(err: unknown): string {
+  const { name, code } = (err ?? {}) as { name?: unknown; code?: unknown };
+  const parts = [name, code].map(String).filter((part) => /^-?\w{1,60}$/.test(part) && part !== "undefined");
+  return parts.join(" ") || "unknown error";
+}
+
 /** The CRM a write goes to. A provider without the member has no workspace to name;
- *  one that has it and cannot answer stops the call before anything is written. */
+ *  any other provider that cannot name one stops the call before anything is
+ *  written. The caller gets a plain reason; the provider's own error stays the
+ *  `cause`, because its text may hold connection details. */
 async function originOf({ providerId, crm }: ChosenCrmProvider): Promise<CrmOrigin> {
   const provider = crm as CrmConnector & MayDescribeWorkspace;
-  if (typeof provider.describeWorkspace !== "function") return { providerId, workspaceId: null };
+  if (provider.describeWorkspace === undefined) return { providerId, workspaceId: null };
+  if (typeof provider.describeWorkspace !== "function") {
+    throw new Error(CRM_PROVIDER_ERRORS.wrongShape(providerId, ["describeWorkspace"]));
+  }
   let workspaceId: unknown;
   try {
     workspaceId = (await provider.describeWorkspace())?.workspaceId;
   } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, reason), { cause: err });
+    process.stderr.write(
+      `[crm-connector] the CRM provider "${providerId}" failed to name its workspace: ${errorKind(err)}\n`,
+    );
+    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "the question failed"), { cause: err });
   }
   if (typeof workspaceId !== "string" || workspaceId.trim() === "") {
     throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "its answer names none"));
@@ -37,7 +52,8 @@ async function originOf({ providerId, crm }: ChosenCrmProvider): Promise<CrmOrig
   return { providerId, workspaceId };
 }
 
-/** A written record together with the CRM that accepted it. */
+/** A written record together with the CRM that accepted it. The four writes of the
+ *  facade answer this: a caller that writes must also store which CRM took the record. */
 export type CrmWritten<T> = { record: T; origin: CrmOrigin };
 
 /** One write: the provider is found ONCE, names its workspace, then takes the write,
