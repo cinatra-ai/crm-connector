@@ -10,7 +10,13 @@
 import type { ObjectsProvider } from "@cinatra-ai/sdk-extensions";
 import { CRM_OBJECT_TYPE_DEFINITIONS } from "./object-type-definitions";
 
-export type CrmPointerPayload = {
+/** The CRM a record belongs to: the provider the host had chosen when the record
+ *  was written, and that provider's own id of the workspace (null when the
+ *  provider does not name one). Both are opaque values here. */
+export type CrmOrigin = { providerId: string; workspaceId: string | null };
+
+/** An entry of a repair job names no CRM yet; the row then stores none. */
+export type CrmPointerPayload = Partial<CrmOrigin> & {
   type: "account" | "contact";
   externalId: string;
   name: string;
@@ -80,6 +86,9 @@ export function crmPointerTypeHint(type: "account" | "contact"): string {
  * `objects_save` classifier fast-path (`objectTypeRegistry.resolve(typeHint)`)
  * hits the static entry — the register-before-write ordering is owned here,
  * never by the caller.
+ *
+ * The CRM of the record comes from the payload only; the writer never asks which
+ * provider is chosen now.
  */
 export async function writeCrmPointerWith(
   provider: ObjectsProvider,
@@ -94,6 +103,8 @@ export async function writeCrmPointerWith(
     rawData: {
       type: payload.type,
       external_id: payload.externalId,
+      ...(payload.providerId ? { external_source: payload.providerId } : {}),
+      ...(payload.providerId && payload.workspaceId ? { external_workspace: payload.workspaceId } : {}),
       name: payload.name,
     },
     actor,
