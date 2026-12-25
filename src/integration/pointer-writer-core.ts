@@ -15,6 +15,12 @@ import { CRM_OBJECT_TYPE_DEFINITIONS } from "./object-type-definitions";
  *  provider does not name one). Both are opaque values here. */
 export type CrmOrigin = { providerId: string; workspaceId: string | null };
 
+/** Whether a value names a workspace. Used for the provider's answer and for an
+ *  entry to store, so a repair cannot store what the first write would refuse. */
+export function namesWorkspace(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
+}
+
 export type CrmPointerPayload = CrmOrigin & {
   type: "account" | "contact";
   externalId: string;
@@ -97,7 +103,7 @@ export async function writeCrmPointerWith(
   payload: CrmPointerPayload,
   actor: Record<string, unknown>,
 ): Promise<void> {
-  if (!payload.providerId || payload.workspaceId === undefined) {
+  if (!payload.providerId?.trim() || (payload.workspaceId !== null && !namesWorkspace(payload.workspaceId))) {
     throw new Error("[crm-connector] an entry without the CRM it belongs to is not written");
   }
   for (const definition of CRM_OBJECT_TYPE_DEFINITIONS) {

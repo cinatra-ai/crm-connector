@@ -3,7 +3,7 @@ import "server-only";
 import type { CrmConnector, CrmContact, CrmAccount, CrmList, CrmListMembership } from "./contract";
 import { CRM_PROVIDER_ERRORS, getCrmDeps, type ChosenCrmProvider } from "./deps";
 import { errorKind } from "./error-kind";
-import type { CrmOrigin } from "./integration/pointer-writer-core";
+import { namesWorkspace, type CrmOrigin } from "./integration/pointer-writer-core";
 
 // The facade asks the host, through the connector's bound deps, which CRM
 // provider the instance has chosen, and calls that provider. It names no
@@ -46,7 +46,7 @@ async function originOf({ providerId, crm }: ChosenCrmProvider): Promise<CrmOrig
   if (!isFunction) {
     throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "its member describeWorkspace is not a function"));
   }
-  if (typeof workspaceId !== "string" || workspaceId.trim() === "") {
+  if (!namesWorkspace(workspaceId)) {
     throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "its answer names none"));
   }
   return { providerId, workspaceId };

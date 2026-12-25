@@ -255,6 +255,9 @@ describe("the repair job keeps the CRM of the first write", () => {
     await expect(writer.writePointer(entry)).rejects.toThrow(/without the CRM/);
     // Not stated is not the same as null, which says that the CRM has no workspaces.
     await expect(writer.writePointer({ ...entry, providerId: ONE })).rejects.toThrow(/without the CRM/);
+    for (const [providerId, workspaceId] of [[ONE, ""], [ONE, " "], [" ", "ws-1"], [" ", null]]) {
+      await expect(writer.writePointer({ ...entry, providerId, workspaceId })).rejects.toThrow(/without the CRM/);
+    }
     expect(saveObject).not.toHaveBeenCalled();
   });
 });
