@@ -49,6 +49,7 @@ import type {
 import {
   registerCrmConnector,
   resolveChosenCrmProvider,
+  resolveChosenCrmProviderWithId,
   type CrmProviderMember,
 } from "./deps";
 import { CRM_OBJECT_TYPE_DEFINITIONS } from "./integration/object-type-definitions";
@@ -159,6 +160,7 @@ export function register(ctx: ExtensionHostContext): void {
       getActor: () => ctx.authSession.getActor(),
       enqueueJob: (jobName, payload, opts) => ctx.jobs.enqueue(jobName, payload, opts),
       resolveCrmProvider: () => resolveChosenCrmProvider(ctx.capabilities),
+      resolveCrmProviderWithId: () => resolveChosenCrmProviderWithId(ctx.capabilities),
     });
   }
 

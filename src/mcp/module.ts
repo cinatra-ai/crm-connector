@@ -4,12 +4,14 @@ import "server-only";
 // `crm_*` primitives with the cinatra MCP server. The facade resolves the
 // provider, and the actual provider impls are supplied by provider extensions.
 
-import { crmFacade } from "../facade";
+import { crmFacade, crmWrites } from "../facade";
 import type { CrmAccount, CrmContact } from "../contract";
 import { registerCrmObjectTypes } from "../integration/register-object-types";
 import {
   buildPointerActorFromIds,
   writeCrmPointerWith,
+  type CrmOrigin,
+  type CrmPointerPayload,
 } from "../integration/pointer-writer-core";
 
 import type { ExtensionMcpToolServer } from "@cinatra-ai/sdk-extensions";
@@ -87,13 +89,7 @@ function buildPointerActor(): Record<string, unknown> {
  * outside the MCP ALS frame; inline callers omit the actor and fall back to
  * `buildPointerActor()` which reads via the host-bound CRM request-actor resolver.
  */
-export async function writePointerByType(payload: {
-  type: "account" | "contact";
-  externalId: string;
-  name: string;
-  orgId?: string | null;
-  userId?: string | null;
-}): Promise<void> {
+export async function writePointerByType(payload: CrmPointerPayload): Promise<void> {
   // Pick the actor source explicitly. When orgId/userId are present
   // (BullMQ worker rehydration path), the synthetic builder is the
   // authoritative source — DON'T fall through to the request-actor resolver
@@ -203,12 +199,13 @@ async function enqueuePointerRepairOrLog(payload: {
 // Exported for unit tests only (test/mocks the failure-enqueue path
 // end-to-end). Not part of the public package API; importers outside the
 // in-process MCP handler chain should call the `crm_*` MCP primitives.
-export async function writeAccountPointer(account: CrmAccount): Promise<void> {
+export async function writeAccountPointer(account: CrmAccount, origin?: CrmOrigin): Promise<void> {
   try {
     await writePointerByType({
       type: "account",
       externalId: account.id,
       name: account.name,
+      ...origin,
     });
   } catch (err) {
     await enqueuePointerRepairOrLog({
@@ -221,12 +218,13 @@ export async function writeAccountPointer(account: CrmAccount): Promise<void> {
 }
 
 // Exported for unit tests only — see writeAccountPointer note above.
-export async function writeContactPointer(contact: CrmContact): Promise<void> {
+export async function writeContactPointer(contact: CrmContact, origin?: CrmOrigin): Promise<void> {
   try {
     await writePointerByType({
       type: "contact",
       externalId: contact.id,
       name: contact.name,
+      ...origin,
     });
   } catch (err) {
     await enqueuePointerRepairOrLog({
@@ -344,9 +342,9 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       inputSchema: ContactCreateSchema,
     },
     async (raw) => {
-      const result = await crmFacade.contact.create(ContactCreateSchema.parse(raw));
-      await writeContactPointer(result);
-      return jsonResult(result);
+      const { record, origin } = await crmWrites.createContact(ContactCreateSchema.parse(raw));
+      await writeContactPointer(record, origin);
+      return jsonResult(record);
     },
   );
   server.registerTool(
@@ -357,9 +355,9 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       inputSchema: ContactUpdateSchema,
     },
     async (raw) => {
-      const result = await crmFacade.contact.update(ContactUpdateSchema.parse(raw));
-      await writeContactPointer(result);
-      return jsonResult(result);
+      const { record, origin } = await crmWrites.updateContact(ContactUpdateSchema.parse(raw));
+      await writeContactPointer(record, origin);
+      return jsonResult(record);
     },
   );
   server.registerTool(
@@ -402,9 +400,9 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       inputSchema: AccountCreateSchema,
     },
     async (raw) => {
-      const result = await crmFacade.account.create(AccountCreateSchema.parse(raw));
-      await writeAccountPointer(result);
-      return jsonResult(result);
+      const { record, origin } = await crmWrites.createAccount(AccountCreateSchema.parse(raw));
+      await writeAccountPointer(record, origin);
+      return jsonResult(record);
     },
   );
   server.registerTool(
@@ -415,9 +413,9 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       inputSchema: AccountUpdateSchema,
     },
     async (raw) => {
-      const result = await crmFacade.account.update(AccountUpdateSchema.parse(raw));
-      await writeAccountPointer(result);
-      return jsonResult(result);
+      const { record, origin } = await crmWrites.updateAccount(AccountUpdateSchema.parse(raw));
+      await writeAccountPointer(record, origin);
+      return jsonResult(record);
     },
   );
 

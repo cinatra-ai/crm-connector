@@ -61,7 +61,17 @@ export interface CrmConnectorDeps {
    *  tells the administrator what to do when there is none (see
    *  `resolveChosenCrmProvider`). */
   resolveCrmProvider: () => CrmConnector;
+
+  /** The same provider together with the id the host knows it by, for the tools
+   *  that store which CRM took a record. Optional and separate: the slot below is
+   *  shared with bundles compiled from another version of this package, so
+   *  `resolveCrmProvider` keeps its answer, and a slot that an older version bound
+   *  does not have this member. */
+  resolveCrmProviderWithId?: () => ChosenCrmProvider;
 }
+
+/** The provider the host has chosen: the id the host knows it by, and its implementation. */
+export type ChosenCrmProvider = { providerId: string; crm: CrmConnector };
 
 // Anchor the deps slot on `globalThis` via a namespaced+versioned Symbol so the
 // activation-time registration (the connector's serverEntry `register(ctx)`,
@@ -178,17 +188,24 @@ export const CRM_PROVIDER_ERRORS = {
     `${ERROR_PREFIX} the chosen CRM provider "${providerId}" does not implement the CRM ` +
     `provider contract (missing: ${missing.join(", ")}). ` +
     `An administrator must update that provider extension or choose another CRM provider.`,
+  workspaceUnknown: (providerId: string, reason: string) =>
+    `${ERROR_PREFIX} nothing was written: the CRM provider "${providerId}" did not say which ` +
+    `workspace it is connected to (${reason}). ` +
+    `Try again. If it fails again, an administrator must check the connection of that provider.`,
+  boundByOlderVersion:
+    `${ERROR_PREFIX} nothing was written: this connector was updated, and the running application ` +
+    `still uses the older version of it. An administrator must restart the application.`,
 } as const;
 
 /**
- * The chosen CRM provider's implementation, checked for `members`. Throws the
+ * The chosen CRM provider with its id, its implementation checked for `members`. Throws the
  * matching `CRM_PROVIDER_ERRORS` text for every case that is not "chosen,
  * present, and shaped as needed".
  */
-export function resolveChosenCrmProvider(
+export function resolveChosenCrmProviderWithId(
   capabilities: CrmCapabilitiesPort,
   members: readonly CrmProviderMember[] = CRM_FACADE_MEMBERS,
-): CrmConnector {
+): ChosenCrmProvider {
   if (typeof capabilities.resolveChosenProvider !== "function") {
     throw new Error(CRM_PROVIDER_ERRORS.hostTooOld);
   }
@@ -208,5 +225,13 @@ export function resolveChosenCrmProvider(
   if (missing.length > 0) {
     throw new Error(CRM_PROVIDER_ERRORS.wrongShape(answer.providerId, missing));
   }
-  return entry.impl as CrmConnector;
+  return { providerId: answer.providerId, crm: entry.impl as CrmConnector };
+}
+
+/** The implementation alone; everything else as `resolveChosenCrmProviderWithId`. */
+export function resolveChosenCrmProvider(
+  capabilities: CrmCapabilitiesPort,
+  members: readonly CrmProviderMember[] = CRM_FACADE_MEMBERS,
+): CrmConnector {
+  return resolveChosenCrmProviderWithId(capabilities, members).crm;
 }
