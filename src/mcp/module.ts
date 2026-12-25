@@ -6,6 +6,7 @@ import "server-only";
 
 import { crmFacade, crmWrites } from "../facade";
 import type { CrmAccount, CrmContact } from "../contract";
+import { errorKind } from "../error-kind";
 import { registerCrmObjectTypes } from "../integration/register-object-types";
 import {
   buildPointerActorFromIds,
@@ -129,7 +130,9 @@ export async function writePointerByType(payload: CrmPointerPayload): Promise<vo
  *      rehydrate an actor without orgId, deterministically failing
  *      `objects_save`'s "actor.orgId is null" guard on every retry.
  *   2. Enqueue a durable TWENTY_POINTER_REPAIR job (5 attempts, exponential
- *      backoff) carrying { type, externalId, name, orgId, userId }.
+ *      backoff) carrying { type, externalId, name, providerId, workspaceId,
+ *      orgId, userId }. Provider and workspace are the ones that accepted the
+ *      write; the job never asks for them again.
  *   3. The BullMQ worker handler (src/lib/background-jobs.ts) calls
  *      `writePointerByType(payload)` which uses the supplied orgId/userId to
  *      rebuild a valid actor.
@@ -147,14 +150,15 @@ export async function writePointerByType(payload: CrmPointerPayload): Promise<vo
  *     (container logs, journald, CloudWatch/Datadog, etc.) even when the
  *     local Postgres/Redis pair is degraded.
  */
-async function enqueuePointerRepairOrLog(payload: {
-  type: "account" | "contact";
-  externalId: string;
-  name: string;
-  cause: unknown;
-}): Promise<void> {
-  const causeMessage =
-    payload.cause instanceof Error ? payload.cause.message : String(payload.cause);
+async function enqueuePointerRepairOrLog(
+  payload: CrmOrigin & {
+    type: "account" | "contact";
+    externalId: string;
+    name: string;
+    cause: unknown;
+  },
+): Promise<void> {
+  const cause = errorKind(payload.cause);
   // Capture the actor identity at the moment of failure — the inline writer
   // still has access to the MCP request store (via the host-bound resolver), but
   // the worker won't.
@@ -162,7 +166,7 @@ async function enqueuePointerRepairOrLog(payload: {
   const orgId = requestCtx?.orgId ?? null;
   const userId = requestCtx?.userId ?? null;
   process.stderr.write(
-    `[crm-connector] ${payload.type} pointer-write failed (external_id=${payload.externalId}, orgId=${orgId ?? "null"}): ${causeMessage}; enqueueing TWENTY_POINTER_REPAIR\n`,
+    `[crm-connector] ${payload.type} pointer-write failed (external_id=${payload.externalId}, orgId=${orgId ?? "null"}): ${cause}; enqueueing TWENTY_POINTER_REPAIR\n`,
   );
   try {
     await getCrmDeps().enqueueJob(
@@ -171,6 +175,8 @@ async function enqueuePointerRepairOrLog(payload: {
         type: payload.type,
         externalId: payload.externalId,
         name: payload.name,
+        providerId: payload.providerId,
+        workspaceId: payload.workspaceId,
         orgId,
         userId,
       },
@@ -186,11 +192,12 @@ async function enqueuePointerRepairOrLog(payload: {
       type: payload.type,
       externalId: payload.externalId,
       name: payload.name,
+      providerId: payload.providerId,
+      workspaceId: payload.workspaceId,
       orgId,
       userId,
-      inlineCause: causeMessage,
-      enqueueCause:
-        enqueueErr instanceof Error ? enqueueErr.message : String(enqueueErr),
+      inlineCause: cause,
+      enqueueCause: errorKind(enqueueErr),
     };
     process.stderr.write(`[POINTER_REPAIR_FALLBACK] ${JSON.stringify(fallback)}\n`);
   }
@@ -199,7 +206,7 @@ async function enqueuePointerRepairOrLog(payload: {
 // Exported for unit tests only (test/mocks the failure-enqueue path
 // end-to-end). Not part of the public package API; importers outside the
 // in-process MCP handler chain should call the `crm_*` MCP primitives.
-export async function writeAccountPointer(account: CrmAccount, origin?: CrmOrigin): Promise<void> {
+export async function writeAccountPointer(account: CrmAccount, origin: CrmOrigin): Promise<void> {
   try {
     await writePointerByType({
       type: "account",
@@ -212,13 +219,14 @@ export async function writeAccountPointer(account: CrmAccount, origin?: CrmOrigi
       type: "account",
       externalId: account.id,
       name: account.name,
+      ...origin,
       cause: err,
     });
   }
 }
 
 // Exported for unit tests only — see writeAccountPointer note above.
-export async function writeContactPointer(contact: CrmContact, origin?: CrmOrigin): Promise<void> {
+export async function writeContactPointer(contact: CrmContact, origin: CrmOrigin): Promise<void> {
   try {
     await writePointerByType({
       type: "contact",
@@ -231,6 +239,7 @@ export async function writeContactPointer(contact: CrmContact, origin?: CrmOrigi
       type: "contact",
       externalId: contact.id,
       name: contact.name,
+      ...origin,
       cause: err,
     });
   }
