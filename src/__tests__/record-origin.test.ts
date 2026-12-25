@@ -14,6 +14,7 @@ import {
 vi.mock("server-only", () => ({}));
 
 import { _resetCrmDepsForTests, CRM_FACADE_MEMBERS } from "../deps";
+import { crmFacade } from "../index";
 import { registerCrmConnectorPrimitives } from "../mcp/module";
 import { register } from "../register";
 
@@ -147,6 +148,7 @@ describe("a written contact or company records its CRM", () => {
 
   it.each([
     ["fails", vi.fn(async () => Promise.reject(new Error("upstream HTTP 503"))), /the question failed/],
+    ["has an answer that is empty", vi.fn(async () => null), /names none/],
     ["names none", vi.fn(async () => ({ workspaceId: " " })), /names none/],
   ])("writes nothing and says why when the question for the workspace %s", async (_case, describeWorkspace, why) => {
     const crm = provider({ describeWorkspace });
@@ -173,6 +175,36 @@ describe("a written contact or company records its CRM", () => {
     expect(logged).not.toMatch(/not-for-callers|crm\.example/);
   });
 
+  it("keeps an error out that comes from reading the member itself", async () => {
+    const crm = provider();
+    const broken = Object.create(null, { name: { get: () => { throw new Error("not-for-callers"); } } });
+    Object.defineProperty(crm, "describeWorkspace", { get: () => { throw broken; } });
+    activate(crm);
+    const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const failure = await callTool("crm_contact_create", { name: "Ada" }).catch((err: Error) => err.message);
+    log.mockRestore();
+    expect(failure).toMatch(/nothing was written.*the question failed/);
+    expect(crm.createContact).not.toHaveBeenCalled();
+  });
+
+  it("asks the provider as its own object", async () => {
+    const crm = Object.assign(provider(), {
+      id: "ws-own",
+      async describeWorkspace(this: { id: string }) { return { workspaceId: this.id }; },
+    });
+    activate(crm);
+    await callTool("crm_contact_create", { name: "Ada" });
+    expect(saveObject.mock.calls[0]![0].rawData.external_workspace).toBe("ws-own");
+  });
+
+  it("leaves the public facade as it was: the record alone, with an instance argument", async () => {
+    activate();
+    expect(await crmFacade.contact.create({ name: "Ada" }, "instance-1")).toEqual({ id: "7", name: "Ada" });
+    expect(await crmFacade.contact.update({ id: "7", patch: {} }, "instance-1")).toEqual({ id: "7", name: "Ada" });
+    expect(await crmFacade.account.create({ name: "Example Ltd" }, "instance-1")).toEqual({ id: "7", name: "Example Ltd" });
+    expect(await crmFacade.account.update({ id: "7", patch: {} }, "instance-1")).toEqual({ id: "7", name: "Example Ltd" });
+  });
+
   it.each([null, "ws-1", {}])("writes nothing when the member is there but is no function (%j)", async (describeWorkspace) => {
     const crm = provider({ describeWorkspace });
     activate(crm);
@@ -197,6 +229,8 @@ describe("the repair job keeps the CRM of the first write", () => {
     const repair = saveObject.mock.calls[1]![0];
     expect(repair.typeHint).toBe(firstWrite.typeHint);
     expect(repair.rawData).toEqual(firstWrite.rawData);
+    expect(repair.actor).toEqual(firstWrite.actor);
+    expect(repair.actor).toMatchObject({ orgId: "org-1", userId: "user-7" });
     expect(repair.rawData).toMatchObject({ external_source: ONE, external_workspace: "ws-1" });
     expect(resolveChosenProvider).not.toHaveBeenCalled();
   });

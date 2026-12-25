@@ -52,7 +52,7 @@ const accountObjectType: ObjectTypeDefinition = {
     // Twenty CRM id — the substrate's identity key when present.
     external_id: z.string().optional(),
     // The CRM the id belongs to: the provider's package name and that provider's
-    // own workspace id. Together with `external_id` they are the row's identity.
+    // own workspace id. `external_id` is unique only within the two.
     external_source: z.string().optional(),
     external_workspace: z.string().optional(),
     // Optional discovery / enrichment hints that survive on the pointer.
@@ -136,7 +136,7 @@ const contactObjectType: ObjectTypeDefinition = {
     // Twenty CRM id — the substrate's identity key when present.
     external_id: z.string().optional(),
     // The CRM the id belongs to: the provider's package name and that provider's
-    // own workspace id. Together with `external_id` they are the row's identity.
+    // own workspace id. `external_id` is unique only within the two.
     external_source: z.string().optional(),
     external_workspace: z.string().optional(),
     // Optional discovery / enrichment hints that survive on the pointer.
