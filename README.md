@@ -2,7 +2,7 @@
 
 Provider-agnostic CRM facade for Cinatra. Exposes 15 `crm_*` MCP tools (contacts, accounts, lists) that route to the registered CRM provider, so agents write CRM-agnostic code regardless of which CRM backend is installed.
 
-**Purpose.** Agents call `crm_contact_*`, `crm_account_*`, and `crm_list_*` without coupling to a specific CRM. The connector normalises provider shapes into Cinatra's shared types and keeps `cinatra.objects` pointer rows in sync after each write.
+**Purpose.** Agents call the `crm_*` tools without coupling to a specific CRM. Record IDs are opaque and carry their CRM and workspace: pass each one back unchanged. After a change of either, the old IDs are refused.
 
 **Install.** Add this connector via the marketplace. A CRM provider extension must also be installed; without one the connector returns a descriptive error on first call. No connector-level configuration is required — CRM credentials are managed by the provider extension.
 
