@@ -134,6 +134,7 @@ describe("register(ctx)", () => {
   it("registers no CRM-to-graph copy: no crm-sync-bootstrap capability, and no impl registers a sync adapter or reads a CRM record into the graph (cinatra#6463)", async () => {
     const provider = makeObjectsProvider();
     const crm = fullCrmImpl();
+    crm.searchLists.mockResolvedValue([]);
     const { ctx, registered } = makeCtx({ getObjectsProvider: () => provider }, chosenCrm(crm));
     register(ctx);
     expect(registered.has("crm-sync-bootstrap")).toBe(false);
@@ -171,7 +172,7 @@ describe("register(ctx)", () => {
     ]);
     const { ctx, registered } = makeCtx(
       { getObjectsProvider: () => provider },
-      chosenCrm({ ...fullCrmImpl(), searchLists }),
+      chosenCrm({ searchLists, describeWorkspace: async () => ({ workspaceId: "ws-1" }) }),
     );
     register(ctx);
     const reader = registered.get("crm-list-reader")?.[0]?.impl as {
@@ -179,7 +180,7 @@ describe("register(ctx)", () => {
     };
     const lists = await reader.searchLists({ query: "", objectType: "contact" });
     expect(searchLists).toHaveBeenCalledWith({ query: "", objectType: "contact" });
-    expect(lists).toEqual([{ id: "v1", name: "Contacts A", objectType: "contact" }]);
+    expect(lists).toEqual([{ id: "crm:%40example%2Fsome-crm-provider:ws-1:v1", name: "Contacts A", objectType: "contact" }]);
   });
 
   it("the crm-list-reader impl FAILS LOUD when no CRM provider is registered (the host consumer owns degraded-to-empty)", async () => {

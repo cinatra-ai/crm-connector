@@ -14,7 +14,7 @@ import {
   CRM_FACADE_MEMBERS,
   CRM_PROVIDER_ERRORS,
   _resetCrmDepsForTests,
-  resolveChosenCrmProvider,
+  connectChosenCrm,
 } from "../deps";
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
 
@@ -54,9 +54,6 @@ function makeCtx(opts: { chosen?: Chosen; providers: ProviderRecord[] }) {
   return { ctx: ctx as unknown as ExtensionHostContext, resolveChosenProvider };
 }
 
-/** The facade throws synchronously when it cannot resolve a provider; callers `await` it. */
-const call = async (fn: () => unknown) => fn();
-
 beforeEach(() => {
   _resetCrmDepsForTests();
 });
@@ -73,7 +70,7 @@ describe("the CRM facade asks the host for the chosen provider", () => {
     });
     register(ctx);
     const found = await crmFacade.contact.search({ query: "ada" });
-    expect(found).toEqual([{ id: "c1", name: "Ada" }]);
+    expect(found).toEqual([{ id: "crm:%40example%2Fcrm-provider-one::c1", name: "Ada" }]);
     expect(searchContacts).toHaveBeenCalledWith({ query: "ada" });
     expect(resolveChosenProvider).toHaveBeenCalledWith("crm-provider");
   });
@@ -91,9 +88,9 @@ describe("the CRM facade asks the host for the chosen provider", () => {
     (ctx.capabilities as unknown as { resolveChosenProvider: unknown }).resolveChosenProvider =
       resolveChosenProvider;
     register(ctx);
-    await crmFacade.account.get({ id: "a" });
+    await crmFacade.account.get({ id: "crm:%40example%2Fcrm-provider-one::a" });
     current = OTHER_PACKAGE;
-    await crmFacade.account.get({ id: "b" });
+    await crmFacade.account.get({ id: "crm:%40example%2Fcrm-provider-two::b" });
     expect(first).toHaveBeenCalledTimes(1);
     expect(second).toHaveBeenCalledTimes(1);
   });
@@ -105,7 +102,7 @@ describe("the CRM facade asks the host for the chosen provider", () => {
     });
     register(ctx);
     const expected = CRM_PROVIDER_ERRORS.notResolved(CHOSEN_PACKAGE);
-    await expect(call(() => crmFacade.contact.get({ id: "c1" }))).rejects.toThrow(expected);
+    await expect(crmFacade.contact.get({ id: "crm:%40example%2Fcrm-provider-one::c1" })).rejects.toThrow(expected);
     expect(expected).toBe(
       `[crm-connector] the chosen CRM provider "${CHOSEN_PACKAGE}" is not among the active ` +
         `providers of the "crm-provider" capability. ` +
@@ -116,7 +113,7 @@ describe("the CRM facade asks the host for the chosen provider", () => {
   it("none: raises the 'no CRM provider is installed' error", async () => {
     const { ctx } = makeCtx({ chosen: { kind: "none" }, providers: [] });
     register(ctx);
-    await expect(call(() => crmFacade.list.search({ query: "" }))).rejects.toThrow(
+    await expect(crmFacade.list.search({ query: "" })).rejects.toThrow(
       "[crm-connector] no CRM provider is installed. " +
         "An administrator must install and activate a CRM provider extension.",
     );
@@ -131,7 +128,7 @@ describe("the CRM facade asks the host for the chosen provider", () => {
       ],
     });
     register(ctx);
-    await expect(call(() => crmFacade.account.search({ query: "x" }))).rejects.toThrow(
+    await expect(crmFacade.account.search({ query: "x" })).rejects.toThrow(
       "[crm-connector] several CRM providers are installed and none is chosen. " +
         "An administrator must choose one CRM provider for this instance, or remove the others.",
     );
@@ -143,7 +140,7 @@ describe("the CRM facade asks the host for the chosen provider", () => {
       providers: [{ packageName: CHOSEN_PACKAGE, impl: fullImpl({ searchContacts }) }],
     });
     register(ctx);
-    await expect(call(() => crmFacade.contact.search({ query: "x" }))).rejects.toThrow(
+    await expect(crmFacade.contact.search({ query: "x" })).rejects.toThrow(
       "[crm-connector] cannot tell which CRM provider is chosen: this host is too old " +
         "(it does not offer resolveChosenProvider, SDK ABI 2.6.0). " +
         "An administrator must update the host to a version that offers it.",
@@ -160,22 +157,22 @@ describe("the CRM facade asks the host for the chosen provider", () => {
       providers: [{ packageName: CHOSEN_PACKAGE, impl }],
     });
     register(ctx);
-    await expect(call(() => crmFacade.list.create({ slug: "s", name: "n", objectType: "contact" }))).rejects.toThrow(
+    await expect(crmFacade.list.create({ slug: "s", name: "n", objectType: "contact" })).rejects.toThrow(
       `[crm-connector] the chosen CRM provider "${CHOSEN_PACKAGE}" does not implement the CRM ` +
         `provider contract (missing: getContact, createList). ` +
         `An administrator must update that provider extension or choose another CRM provider.`,
     );
   });
 
-  it("a provider that is not an object is a wrong shape too", () => {
+  it("a provider that is not an object is a wrong shape too", async () => {
     const { ctx } = makeCtx({
       chosen: { kind: "chosen", providerId: CHOSEN_PACKAGE },
       providers: [{ packageName: CHOSEN_PACKAGE, impl: null }],
     });
-    expect(() => resolveChosenCrmProvider(ctx.capabilities)).toThrow(/does not implement the CRM provider contract/);
+    await expect(connectChosenCrm(ctx.capabilities)).rejects.toThrow(/does not implement the CRM provider contract/);
   });
 
   it("the facade fails loud (never a fixed provider) when the connector's deps are not bound", async () => {
-    await expect(call(() => crmFacade.contact.get({ id: "c1" }))).rejects.toThrow(/host runtime deps not registered/);
+    await expect(crmFacade.contact.get({ id: "crm:%40example%2Fcrm-provider-one::c1" })).rejects.toThrow(/host runtime deps not registered/);
   });
 });

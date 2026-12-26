@@ -43,10 +43,6 @@ const { objectsSaveMock, enqueueMock } = vi.hoisted(() => ({
 const { mcpStoreMock } = vi.hoisted(() => ({
   mcpStoreMock: vi.fn(() => ({})),
 }));
-vi.mock("../facade", () => ({ crmFacade: {} }));
-vi.mock("../integration/register-object-types", () => ({
-  registerCrmObjectTypes: vi.fn(),
-}));
 
 import {
   createCrmModule,
@@ -69,7 +65,7 @@ beforeEach(() => {
   registerCrmConnector({
     getActor: async () => null,
     enqueueJob: enqueueMock,
-    resolveCrmProvider: vi.fn(),
+    connectChosenCrm: vi.fn(),
   });
   // Default: simulate an inline MCP handler with orgId/userId populated.
   mcpStoreMock.mockReset();

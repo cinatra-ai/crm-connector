@@ -29,15 +29,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-const { findByEmailMock } = vi.hoisted(() => ({
-  findByEmailMock: vi.fn(),
-}));
-vi.mock("../facade", () => ({
-  crmFacade: { contact: { findByEmail: findByEmailMock } },
-}));
-
 import { register } from "../register";
 import {
+  CRM_FACADE_MEMBERS,
+  type CrmConnection,
   getCrmDeps,
   registerCrmConnector,
   _resetCrmDepsForTests,
@@ -77,6 +72,7 @@ function makeCtx(mode: "real" | "probe", liveRegistry?: Map<string, ProviderReco
         const list = registry.get(capability) ?? [];
         registry.set(capability, [...list.filter((p) => p.packageName !== provider.packageName), provider]);
       },
+      resolveChosenProvider: () => ({ kind: "chosen", providerId: "test" }),
       resolveProviders: (capability: string) => registry.get(capability) ?? [],
     },
     get authSession() {
@@ -146,7 +142,7 @@ describe("register(ctx) — host-deps slot binding (cinatra#172 Stage H1)", () =
 
   it("a REAL re-activation REPLACES a pre-bound slot (always-bind — hot-update digest swaps re-bind fresh resolvers)", async () => {
     const sentinel = vi.fn(async () => null);
-    registerCrmConnector({ getActor: sentinel, enqueueJob: vi.fn(), resolveCrmProvider: vi.fn() });
+    registerCrmConnector({ getActor: sentinel, enqueueJob: vi.fn(), connectChosenCrm: vi.fn() });
     const { ctx, getActorMock } = makeCtx("real");
     register(ctx);
     await getCrmDeps().getActor();
@@ -189,36 +185,39 @@ describe("register(ctx) — host-deps slot binding (cinatra#172 Stage H1)", () =
 });
 
 describe("findContactByEmailAction — deps-slot actor gate", () => {
-  it("maps getActor() === null to the typed 'Not authenticated.' envelope WITHOUT calling the facade", async () => {
+  it("maps getActor() === null to the typed 'Not authenticated.' envelope without connecting to the CRM", async () => {
+    const connectChosenCrm = vi.fn<() => Promise<CrmConnection>>();
     registerCrmConnector({
       getActor: async () => null,
       enqueueJob: vi.fn(),
-      resolveCrmProvider: vi.fn(),
+      connectChosenCrm,
     });
     const result = await findContactByEmailAction(formDataWithEmail("a@b.co"));
     expect(result).toEqual({ status: "error", message: "Not authenticated." });
-    expect(findByEmailMock).not.toHaveBeenCalled();
+    expect(connectChosenCrm).not.toHaveBeenCalled();
   });
 
   it("proceeds to the facade lookup for an authenticated actor (slot bound by register(ctx))", async () => {
-    const { ctx } = makeCtx("real");
-    register(ctx);
-    findByEmailMock.mockResolvedValueOnce({
+    const { ctx, registry } = makeCtx("real");
+    const findContactByEmail = vi.fn(async () => ({
       id: "c-1",
       name: "Alice",
       email: "a@b.co",
       title: "CEO",
       accountId: "acc-1",
-    });
+    }));
+    const impl = Object.fromEntries(CRM_FACADE_MEMBERS.map((member) => [member, vi.fn()]));
+    registry.set("crm-provider", [{ packageName: "test", impl: { ...impl, findContactByEmail } }]);
+    register(ctx);
     const result = await findContactByEmailAction(formDataWithEmail("a@b.co"));
     expect(result).toEqual({
       status: "found",
-      contactId: "c-1",
+      contactId: "crm:test::c-1",
       name: "Alice",
       email: "a@b.co",
       title: "CEO",
-      accountId: "acc-1",
+      accountId: "crm:test::acc-1",
     });
-    expect(findByEmailMock).toHaveBeenCalledWith({ email: "a@b.co" });
+    expect(findContactByEmail).toHaveBeenCalledWith({ email: "a@b.co" });
   });
 });
