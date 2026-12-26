@@ -1,15 +1,13 @@
 import "server-only";
 
 import type { CrmContact, CrmAccount, CrmList, CrmListMembership } from "./contract";
-import { CRM_PROVIDER_ERRORS, getCrmDeps } from "./deps";
+import { connectBoundCrm } from "./deps";
 import type { CrmOrigin } from "./integration/pointer-writer-core";
-import { numberFor, readRecordId, recordId, searchLists, withCopiedInput, wrapRecord } from "./record-id";
+import { copyRecord, numberFor, readRecordId, recordId, searchLists, withCopiedInput, wrapRecord } from "./record-id";
 
 async function connection(...ids: string[]) {
   const records = ids.map(readRecordId);
-  const { connectChosenCrm } = getCrmDeps();
-  if (!connectChosenCrm) throw new Error(CRM_PROVIDER_ERRORS.boundByOlderVersion);
-  const { crm, origin } = await connectChosenCrm();
+  const { crm, origin } = await connectBoundCrm();
   return { crm, origin, numbers: records.map((record) => numberFor(origin, record)) };
 }
 
@@ -23,7 +21,7 @@ type AccountFields = Omit<CrmAccount, "id" | "cinatraObjectId">;
 type PointerWriter<T> = (record: T, origin: CrmOrigin) => Promise<void>;
 
 async function written<T extends CrmContact | CrmAccount>(returned: T, origin: CrmOrigin, store?: PointerWriter<T>) {
-  const record = { ...returned };
+  const record = copyRecord(returned);
   // A malformed related id must not prevent storing the record itself.
   const id = recordId(origin, record.id);
   if (store) await store(record, origin);

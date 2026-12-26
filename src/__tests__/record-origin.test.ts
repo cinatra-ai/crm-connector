@@ -317,6 +317,19 @@ describe("a slot shared with another version of this package", () => {
     }
   });
 
+  it("refuses a retained list reader with the older binding", async () => {
+    const current = provider();
+    const { reader } = activate(current);
+    const previous = provider();
+    holder[slot] = oldBinding(previous);
+
+    await expect(reader.searchLists({ query: "" })).rejects.toThrow(CRM_PROVIDER_ERRORS.boundByOlderVersion);
+    expect(resolveChosenProvider).not.toHaveBeenCalled();
+    for (const crm of [previous, current]) {
+      for (const member of Object.values(crm)) expect(member).not.toHaveBeenCalled();
+    }
+  });
+
   it("refuses reads and writes with the older binding", async () => {
     const crm = provider();
     holder[slot] = oldBinding(crm);
@@ -462,18 +475,33 @@ describe("record ids through the registered tools", () => {
     expect(resolveChosenProvider).not.toHaveBeenCalled();
   });
 
-  it("keeps the original contact when the provider reuses it during the pointer save", async () => {
-    const returned = { ...contact };
-    activate(provider({ createContact: vi.fn(async () => returned) }));
+  it.each([
+    {
+      kind: "contact", type: "contact", tool: "crm_contact_create", method: "createContact",
+      returned: { ...contact, inLists: ["group"] },
+      expected: { id: original.contact, accountId: original.account, name: "Test", cinatraObjectId: "local", inLists: ["group"] },
+    },
+    {
+      kind: "company", type: "account", tool: "crm_account_create", method: "createAccount",
+      returned: { ...account, inLists: ["group"] },
+      expected: { id: original.account, name: "Group", inLists: ["group"] },
+    },
+  ])("keeps the original $kind when the provider reuses it during the pointer save", async ({
+    type, tool, method, returned, expected,
+  }) => {
+    activate(provider({ [method]: vi.fn(async () => returned) }));
     let finish!: () => void;
     saveObject.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
-    const pending = callTool("crm_contact_create", { name: "Test" });
+    const { id, name } = returned;
+    const pending = callTool(tool, { name });
     await vi.waitFor(() => expect(saveObject).toHaveBeenCalledOnce());
     Object.assign(returned, { id: "42", name: "Other", accountId: "43" });
+    returned.inLists[0] = "other";
+    returned.inLists.push("extra");
     finish();
-    expect((await pending).structuredContent).toStrictEqual(wrappedContact);
+    expect((await pending).structuredContent).toStrictEqual(expected);
     expect(saveObject.mock.calls[0]![0].rawData).toStrictEqual({
-      type: "contact", external_id: "7", name: "Test", external_source: ONE, external_workspace: "ws-1",
+      type, external_id: id, name, external_source: ONE, external_workspace: "ws-1",
     });
   });
 

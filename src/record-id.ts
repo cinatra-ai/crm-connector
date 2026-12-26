@@ -43,12 +43,19 @@ export function numberFor(origin: CrmOrigin, record: ReturnType<typeof readRecor
   return record.id;
 }
 
+export function copyRecord<T extends { id: string; inLists?: unknown }>(record: T): T {
+  const copy = { ...record };
+  if (Array.isArray(copy.inLists)) copy.inLists = [...copy.inLists];
+  return copy;
+}
+
 export function wrapRecord<T extends { id: string; accountId?: string | null }>(
   origin: CrmOrigin,
   record: T,
   id = recordId(origin, record.id),
 ): T {
-  const result = { ...record, id };
+  const result = copyRecord(record);
+  result.id = id;
   const { accountId } = result;
   if (accountId != null && (typeof accountId !== "string" || accountId.trim())) {
     result.accountId = recordId(origin, accountId);

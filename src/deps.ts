@@ -43,7 +43,7 @@ export type CrmActorSummary = {
 /**
  * The narrow surface of the host that the crm connector needs at runtime:
  * actor resolution (the auth gate), background-job enqueue (pointer repair)
- * and the chosen CRM provider (the facade).
+ * and the chosen CRM provider (the facade and list reader).
  */
 export interface CrmConnectorDeps {
   /** Resolve the current actor across cookie / MCP / worker / A2A contexts.
@@ -60,7 +60,7 @@ export interface CrmConnectorDeps {
 
   // Keep the slot key so activation replaces older bindings. When id semantics
   // change, rename this member so older callers cannot use the new binding.
-  connectChosenCrm: () => Promise<CrmConnection>;
+  connectChosenCrm: (members?: readonly CrmProviderMember[]) => Promise<CrmConnection>;
 }
 
 export type CrmConnection = { crm: CrmConnector; origin: CrmOrigin };
@@ -200,6 +200,12 @@ export function usableId(value: unknown): value is string {
   } catch {
     return false;
   }
+}
+
+export function connectBoundCrm(members?: readonly CrmProviderMember[]): Promise<CrmConnection> {
+  const { connectChosenCrm } = getCrmDeps();
+  if (!connectChosenCrm) throw new Error(CRM_PROVIDER_ERRORS.boundByOlderVersion);
+  return connectChosenCrm(members);
 }
 
 export async function connectChosenCrm(

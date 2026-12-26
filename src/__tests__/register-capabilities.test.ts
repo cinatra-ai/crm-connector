@@ -54,7 +54,7 @@ function makeCtx(hostServiceImpl: unknown | null, crm: CrmSetup = { chosen: { ki
           return [{ packageName: "@cinatra-ai/host", impl: hostServiceImpl }];
         }
         if (capability === "crm-provider") return crm.providers ?? [];
-        return [];
+        return registered.get(capability) ?? [];
       },
       ...(crm.chosen
         ? {
