@@ -394,6 +394,35 @@ describe("record ids through the registered tools", () => {
     }
   }
 
+  for (const { tool, method, input } of cases.filter(({ method }) =>
+    ["createContact", "updateContact", "createAccount", "updateAccount"].includes(method))) {
+    it(`${tool} neither saves nor queues a record with an unusable id`, async () => {
+      activate(provider({ [method]: vi.fn(async () => ({ id: " ", name: "Test" })) }));
+      await expect(callTool(tool, input(original))).rejects.toThrow("The CRM returned an unusable record id.");
+      expect(saveObject).not.toHaveBeenCalled();
+      expect(enqueueJob).not.toHaveBeenCalled();
+    });
+
+    if (method === "createContact" || method === "updateContact") {
+      it.each([false, true])(`${tool} stores the contact before rejecting a malformed accountId (save fails: %s)`, async (fails) => {
+        activate(provider({ [method]: vi.fn(async () => ({ ...contact, id: "42", accountId: 8 })) }));
+        if (fails) saveObject.mockRejectedValueOnce(new Error("database not reachable"));
+
+        await expect(callTool(tool, input(original))).rejects.toThrow("The CRM returned an unusable record id.");
+        expect(saveObject).toHaveBeenCalledOnce();
+        expect(saveObject.mock.calls[0]![0].rawData).toMatchObject({
+          external_id: "42", external_source: ONE, external_workspace: "ws-1",
+        });
+        expect(enqueueJob).toHaveBeenCalledTimes(fails ? 1 : 0);
+        if (fails) {
+          expect(enqueueJob.mock.calls[0]![1]).toMatchObject({
+            externalId: "42", providerId: ONE, workspaceId: "ws-1",
+          });
+        }
+      });
+    }
+  }
+
   it("does not assume the connected workspace for an id without one", async () => {
     const crm = provider();
     activate(crm);

@@ -22,9 +22,12 @@ async function connection(...ids: string[]) {
 type PointerWriter<T> = (record: T, origin: CrmOrigin) => Promise<void>;
 
 async function written<T extends CrmContact | CrmAccount>(record: T, origin: CrmOrigin, store?: PointerWriter<T>) {
-  const answer = wrapRecord(origin, record);
-  await store?.(record, origin);
-  return answer;
+  if (store) {
+    // A malformed related id must not prevent storing the record itself.
+    recordId(origin, record.id);
+    await store(record, origin);
+  }
+  return wrapRecord(origin, record);
 }
 
 async function connectionForContact<T extends { accountId?: string | null }>(
