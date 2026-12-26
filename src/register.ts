@@ -44,20 +44,15 @@ import type {
   ExtensionHostContext,
   HostObjectsIntegrationService,
   ObjectsProvider,
-  CrmConnector,
 } from "@cinatra-ai/sdk-extensions";
-import {
-  registerCrmConnector,
-  resolveChosenCrmProvider,
-  resolveChosenCrmProviderWithId,
-  type CrmProviderMember,
-} from "./deps";
+import { connectBoundCrm, connectChosenCrm, registerCrmConnector } from "./deps";
 import { CRM_OBJECT_TYPE_DEFINITIONS } from "./integration/object-type-definitions";
 import {
   buildPointerActorFromIds,
   writeCrmPointerWith,
   type CrmPointerPayload,
 } from "./integration/pointer-writer-core";
+import { searchLists, withCopiedInput } from "./record-id";
 import type { CrmList } from "./contract";
 
 const PACKAGE_NAME = "@cinatra-ai/crm-connector";
@@ -70,12 +65,6 @@ function hostObjectsIntegration(ctx: ExtensionHostContext): HostObjectsIntegrati
 export function register(ctx: ExtensionHostContext): void {
   const svc = () => hostObjectsIntegration(ctx);
   const objectsProvider = (): ObjectsProvider | null => svc()?.getObjectsProvider() ?? null;
-
-  // The chosen CRM provider, asked of the host on every call (the same
-  // resolution the facade uses). A missing, ambiguous or malformed choice
-  // throws an error that tells the administrator what to do.
-  const lookupProvider = (members: readonly CrmProviderMember[]): CrmConnector =>
-    resolveChosenCrmProvider(ctx.capabilities, members);
 
   const registerObjectTypes = (): void => {
     const provider = objectsProvider();
@@ -116,18 +105,14 @@ export function register(ctx: ExtensionHostContext): void {
   // export. Deliberately NARROW (least privilege — the getNangoClient/
   // shellTools precedent): exactly the read member the host consumes;
   // mutation members are NOT exposed through the capability registry.
-  // Resolution policy is the facade's: the provider the host has chosen for
-  // the `crm-provider` capability (ctx.capabilities — SDK imports stay
-  // type-only); a missing, ambiguous or malformed choice throws an error that
-  // tells the administrator what to do — never a silent empty result (the
-  // HOST consumer owns its degraded-to-empty policy).
+  // A retained reader uses the current binding, just like the facade.
   const listReaderImpl = {
-    searchLists: async (input: {
+    searchLists: withCopiedInput(async (input: {
       query: string;
       objectType?: "contact" | "account";
     }): Promise<CrmList[]> => {
-      return lookupProvider(["searchLists"]).searchLists(input);
-    },
+      return searchLists(await connectBoundCrm(["searchLists"]), input);
+    }),
   };
   ctx.capabilities.registerProvider("crm-list-reader", {
     packageName: PACKAGE_NAME,
@@ -159,8 +144,7 @@ export function register(ctx: ExtensionHostContext): void {
     registerCrmConnector({
       getActor: () => ctx.authSession.getActor(),
       enqueueJob: (jobName, payload, opts) => ctx.jobs.enqueue(jobName, payload, opts),
-      resolveCrmProvider: () => resolveChosenCrmProvider(ctx.capabilities),
-      resolveCrmProviderWithId: () => resolveChosenCrmProviderWithId(ctx.capabilities),
+      connectChosenCrm: (members) => connectChosenCrm(ctx.capabilities, members),
     });
   }
 

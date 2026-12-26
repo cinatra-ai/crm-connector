@@ -27,6 +27,8 @@
 // ---------------------------------------------------------------------------
 
 import type { CrmConnector } from "./contract";
+import { errorKind } from "./error-kind";
+import { namesWorkspace, type CrmOrigin } from "./integration/pointer-writer-core";
 
 /** The actor summary the host `authSession` port resolves (structural copy of
  *  the SDK `HostAuthSessionPort.getActor()` result — inlined so this module
@@ -41,7 +43,7 @@ export type CrmActorSummary = {
 /**
  * The narrow surface of the host that the crm connector needs at runtime:
  * actor resolution (the auth gate), background-job enqueue (pointer repair)
- * and the chosen CRM provider (the facade).
+ * and the chosen CRM provider (the facade and list reader).
  */
 export interface CrmConnectorDeps {
   /** Resolve the current actor across cookie / MCP / worker / A2A contexts.
@@ -56,22 +58,12 @@ export interface CrmConnectorDeps {
     opts?: Record<string, unknown>,
   ) => Promise<{ id: string }>;
 
-  /** The CRM provider the host has chosen for this instance, checked for the
-   *  members the facade calls. Resolved on every call; throws an error that
-   *  tells the administrator what to do when there is none (see
-   *  `resolveChosenCrmProvider`). */
-  resolveCrmProvider: () => CrmConnector;
-
-  /** The same provider together with the id the host knows it by, for the tools
-   *  that store which CRM took a record. Optional and separate: the slot below is
-   *  shared with bundles compiled from another version of this package, so
-   *  `resolveCrmProvider` keeps its answer, and a slot that an older version bound
-   *  does not have this member. */
-  resolveCrmProviderWithId?: () => ChosenCrmProvider;
+  // Keep the slot key so activation replaces older bindings. When id semantics
+  // change, rename this member so older callers cannot use the new binding.
+  connectChosenCrm: (members?: readonly CrmProviderMember[]) => Promise<CrmConnection>;
 }
 
-/** The provider the host has chosen: the id the host knows it by, and its implementation. */
-export type ChosenCrmProvider = { providerId: string; crm: CrmConnector };
+export type CrmConnection = { crm: CrmConnector; origin: CrmOrigin };
 
 // Anchor the deps slot on `globalThis` via a namespaced+versioned Symbol so the
 // activation-time registration (the connector's serverEntry `register(ctx)`,
@@ -156,11 +148,11 @@ export const CRM_FACADE_MEMBERS = [
   "removeListMember",
 ] as const satisfies readonly (keyof CrmConnector)[];
 
-export type CrmProviderMember = (typeof CRM_FACADE_MEMBERS)[number];
+type CrmProviderMember = (typeof CRM_FACADE_MEMBERS)[number];
 
 /** The slice of the host capabilities port read here (structural, so an older
  *  host's port, without the optional method, still fits). */
-export type CrmCapabilitiesPort = {
+type CrmCapabilitiesPort = {
   resolveProviders(capability: string): { packageName: string; impl: unknown }[];
   resolveChosenProvider?(
     capability: string,
@@ -180,6 +172,9 @@ export const CRM_PROVIDER_ERRORS = {
   ambiguous:
     `${ERROR_PREFIX} several CRM providers are installed and none is chosen. ` +
     `An administrator must choose one CRM provider for this instance, or remove the others.`,
+  unusableProviderId:
+    `${ERROR_PREFIX} the chosen CRM provider has an unusable id. ` +
+    `An administrator must update that provider extension or choose another CRM provider.`,
   notResolved: (providerId: string) =>
     `${ERROR_PREFIX} the chosen CRM provider "${providerId}" is not among the active ` +
     `providers of the "${CRM_PROVIDER_CAPABILITY}" capability. ` +
@@ -197,15 +192,26 @@ export const CRM_PROVIDER_ERRORS = {
     `still uses the older version of it. An administrator must restart the application.`,
 } as const;
 
-/**
- * The chosen CRM provider with its id, its implementation checked for `members`. Throws the
- * matching `CRM_PROVIDER_ERRORS` text for every case that is not "chosen,
- * present, and shaped as needed".
- */
-export function resolveChosenCrmProviderWithId(
+export function usableId(value: unknown): value is string {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    encodeURIComponent(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function connectBoundCrm(members?: readonly CrmProviderMember[]): Promise<CrmConnection> {
+  const { connectChosenCrm } = getCrmDeps();
+  if (!connectChosenCrm) throw new Error(CRM_PROVIDER_ERRORS.boundByOlderVersion);
+  return connectChosenCrm(members);
+}
+
+export async function connectChosenCrm(
   capabilities: CrmCapabilitiesPort,
   members: readonly CrmProviderMember[] = CRM_FACADE_MEMBERS,
-): ChosenCrmProvider {
+): Promise<CrmConnection> {
   if (typeof capabilities.resolveChosenProvider !== "function") {
     throw new Error(CRM_PROVIDER_ERRORS.hostTooOld);
   }
@@ -213,25 +219,43 @@ export function resolveChosenCrmProviderWithId(
   if (answer.kind === "none") throw new Error(CRM_PROVIDER_ERRORS.none);
   if (answer.kind === "ambiguous") throw new Error(CRM_PROVIDER_ERRORS.ambiguous);
 
+  const { providerId } = answer;
+  if (!usableId(providerId)) throw new Error(CRM_PROVIDER_ERRORS.unusableProviderId);
+
   const entry = capabilities
     .resolveProviders(CRM_PROVIDER_CAPABILITY)
-    .find((provider) => provider.packageName === answer.providerId);
-  if (!entry) throw new Error(CRM_PROVIDER_ERRORS.notResolved(answer.providerId));
+    .find((provider) => provider.packageName === providerId);
+  if (!entry) throw new Error(CRM_PROVIDER_ERRORS.notResolved(providerId));
 
-  const impl = entry.impl as Record<string, unknown> | null | undefined;
+  const crm = entry.impl as CrmConnector & { describeWorkspace?: unknown };
   const missing = members.filter(
-    (member) => typeof impl !== "object" || impl === null || typeof impl[member] !== "function",
+    (member) => typeof crm !== "object" || crm === null || typeof crm[member] !== "function",
   );
   if (missing.length > 0) {
-    throw new Error(CRM_PROVIDER_ERRORS.wrongShape(answer.providerId, missing));
+    throw new Error(CRM_PROVIDER_ERRORS.wrongShape(providerId, missing));
   }
-  return { providerId: answer.providerId, crm: entry.impl as CrmConnector };
-}
 
-/** The implementation alone; everything else as `resolveChosenCrmProviderWithId`. */
-export function resolveChosenCrmProvider(
-  capabilities: CrmCapabilitiesPort,
-  members: readonly CrmProviderMember[] = CRM_FACADE_MEMBERS,
-): CrmConnector {
-  return resolveChosenCrmProviderWithId(capabilities, members).crm;
+  let describe: unknown;
+  let workspaceId: unknown;
+  try {
+    // Reading the member can itself run provider code and throw.
+    describe = crm.describeWorkspace;
+    if (describe === undefined) return { crm, origin: { providerId, workspaceId: null } };
+    if (typeof describe === "function") {
+      workspaceId = (await describe.call(crm))?.workspaceId;
+    }
+  } catch (err) {
+    process.stderr.write(
+      `[crm-connector] the CRM provider "${providerId}" failed to name its workspace: ${errorKind(err)}\n`,
+    );
+    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "the question failed"));
+  }
+  if (typeof describe !== "function") {
+    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "its member describeWorkspace is not a function"));
+  }
+  if (!usableId(workspaceId)) {
+    const reason = namesWorkspace(workspaceId) ? "the workspace id cannot be encoded" : "its answer names none";
+    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, reason));
+  }
+  return { crm, origin: { providerId, workspaceId } };
 }
