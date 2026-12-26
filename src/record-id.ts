@@ -7,7 +7,19 @@ import { namesWorkspace, type CrmOrigin } from "./integration/pointer-writer-cor
  *  package also compiles against a host whose contract does not have it yet. */
 type MayDescribeWorkspace = { describeWorkspace?(): Promise<{ workspaceId: string }> };
 
+function canEncode(value: string): boolean {
+  try {
+    encodeURIComponent(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function originOf({ providerId, crm }: ChosenCrmProvider): Promise<CrmOrigin> {
+  if (!canEncode(providerId)) {
+    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown("unknown", "the provider id cannot be encoded"));
+  }
   let hasMember = true;
   let isFunction = false;
   let workspaceId: unknown;
@@ -31,6 +43,9 @@ export async function originOf({ providerId, crm }: ChosenCrmProvider): Promise<
   }
   if (!namesWorkspace(workspaceId)) {
     throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "its answer names none"));
+  }
+  if (!canEncode(workspaceId)) {
+    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "the workspace id cannot be encoded"));
   }
   return { providerId, workspaceId };
 }

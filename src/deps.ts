@@ -56,7 +56,9 @@ export interface CrmConnectorDeps {
     opts?: Record<string, unknown>,
   ) => Promise<{ id: string }>;
 
-  resolveCrmProviderWithId: () => ChosenCrmProvider;
+  // Keep the slot key so activation replaces older bindings. When id semantics
+  // change, rename this member so older callers cannot use the new binding.
+  resolveCrmProviderForRecordIds: () => ChosenCrmProvider;
 }
 
 /** The provider the host has chosen: the id the host knows it by, and its implementation. */

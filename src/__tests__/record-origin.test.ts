@@ -14,7 +14,7 @@ import {
 
 vi.mock("server-only", () => ({}));
 
-import { _resetCrmDepsForTests, CRM_FACADE_MEMBERS } from "../deps";
+import { _resetCrmDepsForTests, CRM_FACADE_MEMBERS, CRM_PROVIDER_ERRORS } from "../deps";
 import { crmFacade } from "../index";
 import { CRM_OBJECT_TYPE_DEFINITIONS } from "../integration/object-type-definitions";
 import { registerCrmConnectorPrimitives } from "../mcp/module";
@@ -74,9 +74,9 @@ const objects = {
 type Entry = { packageName: string; impl: unknown };
 
 /** Activates the connector as the host does, with `one` chosen and `two` installed beside it. */
-function activate(one: unknown = provider(), two: unknown = provider()) {
+function activate(one: unknown = provider(), two: unknown = provider(), providerId = ONE) {
   const registry = new Map<string, Entry[]>([
-    ["crm-provider", [{ packageName: ONE, impl: one }, { packageName: TWO, impl: two }]],
+    ["crm-provider", [{ packageName: providerId, impl: one }, { packageName: TWO, impl: two }]],
     ["@cinatra-ai/host:objects-integration", [{ packageName: "host", impl: { getObjectsProvider: () => objects } }]],
   ]);
   register({
@@ -179,6 +179,41 @@ describe("a written contact or company records its CRM", () => {
     expect(crm.createContact).not.toHaveBeenCalled();
     expect(saveObject).not.toHaveBeenCalled();
     expect(enqueueJob).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, unknown]>([
+    ...WRITES,
+    ["crm_contact_search", { query: "" }],
+  ])("%s stops at describeWorkspace when the workspace id cannot be encoded", async (tool, input) => {
+    const crm = provider({ describeWorkspace: vi.fn(async () => ({ workspaceId: "ws-\ud800" })) });
+    activate(crm);
+    await expect(callTool(tool, input)).rejects.toThrow(
+      new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(ONE, "the workspace id cannot be encoded")),
+    );
+    expect(crm.describeWorkspace).toHaveBeenCalledOnce();
+    for (const member of CRM_FACADE_MEMBERS) expect(crm[member]).not.toHaveBeenCalled();
+    expect(saveObject).not.toHaveBeenCalled();
+    expect(enqueueJob).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unencodable provider id even without describeWorkspace", async () => {
+    const providerId = "provider-\ud800";
+    const crm = provider({ describeWorkspace: undefined });
+    resolveChosenProvider.mockReturnValue({ kind: "chosen", providerId });
+    activate(crm, undefined, providerId);
+    await expect(callTool("crm_contact_create", { name: "Ada" })).rejects.toThrow(
+      new Error(CRM_PROVIDER_ERRORS.workspaceUnknown("unknown", "the provider id cannot be encoded")),
+    );
+    expect(crm.createContact).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: accepts a surrogate pair
+  it("accepts a surrogate pair in the workspace id", async () => {
+    const workspaceId = "ws-\ud83d\ude00";
+    activate(provider({ describeWorkspace: vi.fn(async () => ({ workspaceId })) }));
+    const { structuredContent } = await callTool("crm_contact_create", { name: "Ada" });
+    expect(structuredContent).toEqual({ id: "crm:%40example%2Fcrm-provider-one:ws-%F0%9F%98%80:7", name: "Ada" });
+    expect(saveObject.mock.calls[0]![0].rawData.external_workspace).toBe(workspaceId);
   });
 
   it("keeps the text of the provider's error out of the answer and the log", async () => {
@@ -284,14 +319,51 @@ describe("the repair job keeps the CRM of the first write", () => {
 describe("a slot shared with another version of this package", () => {
   const slot = Symbol.for("@cinatra-ai/crm-connector:host-deps/v1");
 
-  it("refuses reads and writes when the binding cannot identify the provider", async () => {
-    (globalThis as Record<symbol, unknown>)[slot] = { getActor: async () => null, enqueueJob };
+  function oldBinding(implementation: unknown) {
+    const crm = implementation as Record<string, (input?: unknown) => Promise<unknown>>;
+    return {
+      getActor: async () => null,
+      enqueueJob,
+      resolveCrmProvider: () => crm,
+      resolveCrmProviderWithId: () => ({ providerId: ONE, crm }),
+    };
+  }
+  const holder = globalThis as unknown as Record<symbol, ReturnType<typeof oldBinding>>;
+
+  it("replaces the old binding and refuses an older caller's bare id write and read", async () => {
+    const previous = provider();
+    holder[slot] = oldBinding(previous);
+    const current = provider();
+    activate(current);
+
+    async function writeTo() {
+      const { resolveCrmProviderWithId } = holder[slot]!;
+      if (!resolveCrmProviderWithId) throw new Error(CRM_PROVIDER_ERRORS.boundByOlderVersion);
+      const { crm } = resolveCrmProviderWithId();
+      await crm.describeWorkspace();
+      return crm.updateContact({ id: "7", patch: { name: "Ada" } });
+    }
+    function resolveProvider() {
+      return holder[slot]!.resolveCrmProvider();
+    }
+
+    await expect(writeTo()).rejects.toThrow(/restart/);
+    expect(() => resolveProvider().getContact({ id: "7" })).toThrow(TypeError);
+    expect(Reflect.ownKeys(holder[slot]!).sort()).toEqual(["enqueueJob", "getActor", "resolveCrmProviderForRecordIds"]);
+    for (const crm of [previous, current]) {
+      for (const member of Object.values(crm)) expect(member).not.toHaveBeenCalled();
+    }
+  });
+
+  it("refuses reads and writes with the older binding", async () => {
+    const crm = provider();
+    holder[slot] = oldBinding(crm);
     for (const [tool, input] of WRITES) {
       await expect(callTool(tool, input)).rejects.toThrow(/nothing was written.*restart/);
     }
     await expect(callTool("crm_contact_search", { query: "" })).rejects.toThrow(/restart/);
     await expect(crmFacade.contact.create({ name: "Test" })).rejects.toThrow(/restart/);
-    expect(order).toEqual([]);
+    for (const member of Object.values(crm)) expect(member).not.toHaveBeenCalled();
     expect(saveObject).not.toHaveBeenCalled();
   });
 });

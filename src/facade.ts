@@ -6,10 +6,10 @@ import type { CrmOrigin } from "./integration/pointer-writer-core";
 import { numberFor, originOf, readRecordId, recordId, searchLists, wrapRecord } from "./record-id";
 
 function chosenProvider() {
-  const { resolveCrmProviderWithId } = getCrmDeps();
+  const { resolveCrmProviderForRecordIds } = getCrmDeps();
   // Separately compiled bundles share the host slot across hot updates.
-  if (!resolveCrmProviderWithId) throw new Error(CRM_PROVIDER_ERRORS.boundByOlderVersion);
-  return resolveCrmProviderWithId();
+  if (!resolveCrmProviderForRecordIds) throw new Error(CRM_PROVIDER_ERRORS.boundByOlderVersion);
+  return resolveCrmProviderForRecordIds();
 }
 
 async function connection(...ids: string[]) {

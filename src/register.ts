@@ -151,7 +151,7 @@ export function register(ctx: ExtensionHostContext): void {
     registerCrmConnector({
       getActor: () => ctx.authSession.getActor(),
       enqueueJob: (jobName, payload, opts) => ctx.jobs.enqueue(jobName, payload, opts),
-      resolveCrmProviderWithId: () => resolveChosenCrmProviderWithId(ctx.capabilities),
+      resolveCrmProviderForRecordIds: () => resolveChosenCrmProviderWithId(ctx.capabilities),
     });
   }
 
