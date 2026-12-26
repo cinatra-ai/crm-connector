@@ -16,6 +16,7 @@ vi.mock("server-only", () => ({}));
 
 import { _resetCrmDepsForTests, CRM_FACADE_MEMBERS, CRM_PROVIDER_ERRORS } from "../deps";
 import { crmFacade } from "../index";
+import { CRM_OBJECT_TYPE_DEFINITIONS } from "../integration/object-type-definitions";
 import { registerCrmConnectorPrimitives } from "../mcp/module";
 import { findContactByEmailAction } from "../chat-widgets/find-contact-action";
 import { recordId } from "../record-id";
@@ -105,6 +106,24 @@ beforeEach(() => {
 });
 
 describe("a written contact or company records its CRM", () => {
+  describe.each(["with", "without"])("%s a workspace", (workspace) => {
+    it.each(WRITES.filter(([tool]) => tool.endsWith("_create")))(
+      "%s saves all required fields",
+      async (tool, input) => {
+        activate(workspace === "with" ? provider() : provider({ describeWorkspace: undefined }));
+        await callTool(tool, input);
+        const { typeHint, rawData } = saveObject.mock.calls[0]![0];
+        const definition = CRM_OBJECT_TYPE_DEFINITIONS.find(({ type }) => type === typeHint);
+        const fields = ["name", "external_id", "external_source"];
+        expect(definition?.crudPolicy?.requiredFields).toEqual(fields);
+        for (const field of fields) {
+          expect(rawData[field]).toBeTypeOf("string");
+          expect(rawData[field]).toMatch(/\S/);
+        }
+      },
+    );
+  });
+
   it.each(WRITES)("%s stores provider and workspace beside the number", async (tool, input) => {
     activate();
     await callTool(tool, input);
