@@ -1,119 +1,128 @@
 import "server-only";
 
-import type { CrmConnector, CrmContact, CrmAccount, CrmList, CrmListMembership } from "./contract";
-import { CRM_PROVIDER_ERRORS, getCrmDeps, type ChosenCrmProvider } from "./deps";
-import { errorKind } from "./error-kind";
-import { namesWorkspace, type CrmOrigin } from "./integration/pointer-writer-core";
+import type { CrmContact, CrmAccount, CrmList, CrmListMembership } from "./contract";
+import { CRM_PROVIDER_ERRORS, getCrmDeps } from "./deps";
+import type { CrmOrigin } from "./integration/pointer-writer-core";
+import { numberFor, originOf, readRecordId, recordId, searchLists, wrapRecord } from "./record-id";
 
-// The facade asks the host, through the connector's bound deps, which CRM
-// provider the instance has chosen, and calls that provider. It names no
-// provider itself; a missing, ambiguous or malformed choice raises an error
-// that tells the administrator what to do (see resolveChosenCrmProvider in
-// ./deps). `instanceId` is accepted for the callers' sake; the choice is per
-// host instance, not per connector instance.
-
-function resolveProvider(_instanceId?: string): CrmConnector {
-  return getCrmDeps().resolveCrmProvider();
-}
-
-/** The optional contract member that names the workspace. Spelled out here so this
- *  package also compiles against a host whose contract does not have it yet. */
-type MayDescribeWorkspace = { describeWorkspace?(): Promise<{ workspaceId: string }> };
-
-/** The CRM a write goes to. A provider without the member has no workspace to name;
- *  any other provider that cannot name one stops the call before anything is
- *  written. The caller gets a plain reason and the log the kind of the provider's own
- *  error. That error is not passed on as `cause` either: the host may print it whole. */
-async function originOf({ providerId, crm }: ChosenCrmProvider): Promise<CrmOrigin> {
-  let hasMember = true;
-  let isFunction = false;
-  let workspaceId: unknown;
-  try {
-    // Read once: the member is the provider's code, and reading it can throw too.
-    const describe: unknown = (crm as CrmConnector & MayDescribeWorkspace).describeWorkspace;
-    hasMember = describe !== undefined;
-    isFunction = typeof describe === "function";
-    if (typeof describe === "function") {
-      workspaceId = ((await describe.call(crm)) as { workspaceId?: unknown } | null | undefined)?.workspaceId;
-    }
-  } catch (err) {
-    process.stderr.write(
-      `[crm-connector] the CRM provider "${providerId}" failed to name its workspace: ${errorKind(err)}\n`,
-    );
-    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "the question failed"));
-  }
-  if (!hasMember) return { providerId, workspaceId: null };
-  if (!isFunction) {
-    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "its member describeWorkspace is not a function"));
-  }
-  if (!namesWorkspace(workspaceId)) {
-    throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "its answer names none"));
-  }
-  return { providerId, workspaceId };
-}
-
-/** A written record together with the CRM that accepted it. */
-export type CrmWritten<T> = { record: T; origin: CrmOrigin };
-
-/** One write: the provider is found ONCE, names its workspace, then takes the write,
- *  so the recorded CRM is the one that holds the record. Refused while the slot is
- *  still bound by an older version, which cannot say which provider it chose. */
-async function writeTo<T>(write: (crm: CrmConnector) => Promise<T>): Promise<CrmWritten<T>> {
+function chosenProvider() {
   const { resolveCrmProviderWithId } = getCrmDeps();
+  // Separately compiled bundles share the host slot across hot updates.
   if (!resolveCrmProviderWithId) throw new Error(CRM_PROVIDER_ERRORS.boundByOlderVersion);
-  const chosen = resolveCrmProviderWithId();
-  const origin = await originOf(chosen);
-  return { record: await write(chosen.crm), origin };
+  return resolveCrmProviderWithId();
 }
 
-/** The four writes of this package's own tools. They store an entry after the write,
- *  so they need the CRM beside the record. Internal: `crmFacade` below is the public
- *  surface, and its writes answer the record alone. */
+async function connection(...ids: string[]) {
+  const records = ids.map(readRecordId);
+  const chosen = chosenProvider();
+  const origin = await originOf(chosen);
+  return { crm: chosen.crm, origin, numbers: records.map((record) => numberFor(origin, record)) };
+}
+
+type PointerWriter<T> = (record: T, origin: CrmOrigin) => Promise<void>;
+
+async function written<T extends CrmContact | CrmAccount>(record: T, origin: CrmOrigin, store?: PointerWriter<T>) {
+  const answer = wrapRecord(origin, record);
+  await store?.(record, origin);
+  return answer;
+}
+
+async function connectionForContact<T extends { accountId?: string | null }>(
+  input: T,
+  ...ids: string[]
+) {
+  const fields = { ...input };
+  const { accountId } = fields;
+  const account = accountId == null || (typeof accountId === "string" && !accountId.trim())
+    ? null
+    : readRecordId(accountId);
+  const call = await connection(...ids);
+  if (account) fields.accountId = numberFor(call.origin, account);
+  return { ...call, fields };
+}
+
 export const crmWrites = {
-  createContact: (input: Omit<CrmContact, "id" | "cinatraObjectId">) => writeTo((crm) => crm.createContact(input)),
-  updateContact: (input: { id: string; patch: Partial<CrmContact> }) => writeTo((crm) => crm.updateContact(input)),
-  createAccount: (input: Omit<CrmAccount, "id" | "cinatraObjectId">) => writeTo((crm) => crm.createAccount(input)),
-  updateAccount: (input: { id: string; patch: Partial<CrmAccount> }) => writeTo((crm) => crm.updateAccount(input)),
+  async createContact(input: Omit<CrmContact, "id" | "cinatraObjectId">, store?: PointerWriter<CrmContact>) {
+    const { crm, origin, fields } = await connectionForContact(input);
+    return written(await crm.createContact(fields), origin, store);
+  },
+  async updateContact(input: { id: string; patch: Partial<CrmContact> }, store?: PointerWriter<CrmContact>) {
+    const { crm, origin, numbers: [id], fields: patch } = await connectionForContact(input.patch, input.id);
+    return written(await crm.updateContact({ id, patch }), origin, store);
+  },
+  async createAccount(input: Omit<CrmAccount, "id" | "cinatraObjectId">, store?: PointerWriter<CrmAccount>) {
+    const { crm, origin } = await connection();
+    return written(await crm.createAccount(input), origin, store);
+  },
+  async updateAccount(input: { id: string; patch: Partial<CrmAccount> }, store?: PointerWriter<CrmAccount>) {
+    const { crm, origin, numbers: [id] } = await connection(input.id);
+    return written(await crm.updateAccount({ id, patch: input.patch }), origin, store);
+  },
 };
+
+async function membership(method: "addListMember" | "removeListMember", input: CrmListMembership) {
+  const { crm, numbers: [listId, objectId] } = await connection(input.listId, input.objectId);
+  await crm[method]({ ...input, listId, objectId });
+}
 
 export const crmFacade = {
   contact: {
-    search: (input: { query: string; limit?: number }, instanceId?: string): Promise<CrmContact[]> =>
-      resolveProvider(instanceId).searchContacts(input),
-    get: (input: { id: string }, instanceId?: string): Promise<CrmContact | null> =>
-      resolveProvider(instanceId).getContact(input),
-    create: (input: Omit<CrmContact, "id" | "cinatraObjectId">, instanceId?: string): Promise<CrmContact> =>
-      resolveProvider(instanceId).createContact(input),
-    update: (input: { id: string; patch: Partial<CrmContact> }, instanceId?: string): Promise<CrmContact> =>
-      resolveProvider(instanceId).updateContact(input),
-    findByEmail: (input: { email: string }, instanceId?: string): Promise<CrmContact | null> =>
-      resolveProvider(instanceId).findContactByEmail(input),
+    async search(input: { query: string; limit?: number }, _instanceId?: string) {
+      const { crm, origin } = await connection();
+      return (await crm.searchContacts(input)).map((record) => wrapRecord(origin, record));
+    },
+    async get(input: { id: string }, _instanceId?: string) {
+      const { crm, origin, numbers: [id] } = await connection(input.id);
+      const record = await crm.getContact({ id });
+      return record === null ? null : wrapRecord(origin, record);
+    },
+    create: (input: Omit<CrmContact, "id" | "cinatraObjectId">, _instanceId?: string) =>
+      crmWrites.createContact(input),
+    update: (input: { id: string; patch: Partial<CrmContact> }, _instanceId?: string) =>
+      crmWrites.updateContact(input),
+    async findByEmail(input: { email: string }, _instanceId?: string) {
+      const { crm, origin } = await connection();
+      const record = await crm.findContactByEmail(input);
+      return record === null ? null : wrapRecord(origin, record);
+    },
   },
   account: {
-    search: (input: { query: string; limit?: number }, instanceId?: string): Promise<CrmAccount[]> =>
-      resolveProvider(instanceId).searchAccounts(input),
-    get: (input: { id: string }, instanceId?: string): Promise<CrmAccount | null> =>
-      resolveProvider(instanceId).getAccount(input),
-    create: (input: Omit<CrmAccount, "id" | "cinatraObjectId">, instanceId?: string): Promise<CrmAccount> =>
-      resolveProvider(instanceId).createAccount(input),
-    update: (input: { id: string; patch: Partial<CrmAccount> }, instanceId?: string): Promise<CrmAccount> =>
-      resolveProvider(instanceId).updateAccount(input),
+    async search(input: { query: string; limit?: number }, _instanceId?: string) {
+      const { crm, origin } = await connection();
+      return (await crm.searchAccounts(input)).map((record) => wrapRecord(origin, record));
+    },
+    async get(input: { id: string }, _instanceId?: string) {
+      const { crm, origin, numbers: [id] } = await connection(input.id);
+      const record = await crm.getAccount({ id });
+      return record === null ? null : wrapRecord(origin, record);
+    },
+    create: (input: Omit<CrmAccount, "id" | "cinatraObjectId">, _instanceId?: string) =>
+      crmWrites.createAccount(input),
+    update: (input: { id: string; patch: Partial<CrmAccount> }, _instanceId?: string) =>
+      crmWrites.updateAccount(input),
   },
   list: {
-    search: (input: { query: string; objectType?: "contact" | "account" }, instanceId?: string): Promise<CrmList[]> =>
-      resolveProvider(instanceId).searchLists(input),
-    get: (input: { id: string }, instanceId?: string): Promise<CrmList | null> =>
-      resolveProvider(instanceId).getList(input),
-    create: (input: Omit<CrmList, "id">, instanceId?: string): Promise<CrmList> =>
-      resolveProvider(instanceId).createList(input),
-    membersGet: (
-      input: { listId: string; limit?: number },
-      instanceId?: string,
-    ): Promise<{ contactIds: string[]; accountIds: string[] }> =>
-      resolveProvider(instanceId).getListMembers(input),
-    memberAdd: (input: CrmListMembership, instanceId?: string): Promise<void> =>
-      resolveProvider(instanceId).addListMember(input),
-    memberRemove: (input: CrmListMembership, instanceId?: string): Promise<void> =>
-      resolveProvider(instanceId).removeListMember(input),
+    async search(input: { query: string; objectType?: "contact" | "account" }, _instanceId?: string) {
+      return searchLists(chosenProvider(), input);
+    },
+    async get(input: { id: string }, _instanceId?: string) {
+      const { crm, origin, numbers: [id] } = await connection(input.id);
+      const record = await crm.getList({ id });
+      return record === null ? null : wrapRecord(origin, record);
+    },
+    async create(input: Omit<CrmList, "id">, _instanceId?: string) {
+      const { crm, origin } = await connection();
+      return wrapRecord(origin, await crm.createList(input));
+    },
+    async membersGet(input: { listId: string; limit?: number }, _instanceId?: string) {
+      const { crm, origin, numbers: [listId] } = await connection(input.listId);
+      const members = await crm.getListMembers({ ...input, listId });
+      return {
+        contactIds: members.contactIds.map((id) => recordId(origin, id)),
+        accountIds: members.accountIds.map((id) => recordId(origin, id)),
+      };
+    },
+    memberAdd: (input: CrmListMembership, _instanceId?: string) => membership("addListMember", input),
+    memberRemove: (input: CrmListMembership, _instanceId?: string) => membership("removeListMember", input),
   },
 };

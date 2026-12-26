@@ -69,7 +69,7 @@ beforeEach(() => {
   registerCrmConnector({
     getActor: async () => null,
     enqueueJob: enqueueMock,
-    resolveCrmProvider: vi.fn(),
+    resolveCrmProviderWithId: vi.fn(),
   });
   // Default: simulate an inline MCP handler with orgId/userId populated.
   mcpStoreMock.mockReset();

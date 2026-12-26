@@ -56,18 +56,7 @@ export interface CrmConnectorDeps {
     opts?: Record<string, unknown>,
   ) => Promise<{ id: string }>;
 
-  /** The CRM provider the host has chosen for this instance, checked for the
-   *  members the facade calls. Resolved on every call; throws an error that
-   *  tells the administrator what to do when there is none (see
-   *  `resolveChosenCrmProvider`). */
-  resolveCrmProvider: () => CrmConnector;
-
-  /** The same provider together with the id the host knows it by, for the tools
-   *  that store which CRM took a record. Optional and separate: the slot below is
-   *  shared with bundles compiled from another version of this package, so
-   *  `resolveCrmProvider` keeps its answer, and a slot that an older version bound
-   *  does not have this member. */
-  resolveCrmProviderWithId?: () => ChosenCrmProvider;
+  resolveCrmProviderWithId: () => ChosenCrmProvider;
 }
 
 /** The provider the host has chosen: the id the host knows it by, and its implementation. */
@@ -226,12 +215,4 @@ export function resolveChosenCrmProviderWithId(
     throw new Error(CRM_PROVIDER_ERRORS.wrongShape(answer.providerId, missing));
   }
   return { providerId: answer.providerId, crm: entry.impl as CrmConnector };
-}
-
-/** The implementation alone; everything else as `resolveChosenCrmProviderWithId`. */
-export function resolveChosenCrmProvider(
-  capabilities: CrmCapabilitiesPort,
-  members: readonly CrmProviderMember[] = CRM_FACADE_MEMBERS,
-): CrmConnector {
-  return resolveChosenCrmProviderWithId(capabilities, members).crm;
 }

@@ -42,10 +42,7 @@ const accountObjectType: ObjectTypeDefinition = {
   // entity-accounts agent flow, no row in cinatra.objects carries them
   // after the cutover, and no live writer produces them.
   schema: z.object({
-    // D8: `id` is the substrate row id (assigned by objects_save at write
-    // time, NOT a domain field on the pointer). Pointer writes only carry
-    // `{ type, external_id, name }`; legacy callers may still inline an
-    // explicit id, so accept it as optional.
+    // The objects service assigns the row id when it saves the pointer.
     id: z.string().optional(),
     name: z.string(),
     type: z.literal("account"),
@@ -77,14 +74,11 @@ const accountObjectType: ObjectTypeDefinition = {
     card: RetiredCrmRenderer,
     detail: RetiredCrmRenderer,
   },
-  // Accounts dedupe by `websiteHost` (see identityKey). Existing → UPDATE in
-  // place; new → CREATE. `name` is required (without it the row is
-  // unsurfaceable). `createdAt`/`id`/`startupId`/`accountId` are NEVER
-  // overwritten.
+  // The workspace is optional because some providers have none.
   crudPolicy: {
     onMatch: "update",
     onNoMatch: "create",
-    requiredFields: ["name"],
+    requiredFields: ["name", "external_id", "external_source"],
     preserveOnUpdate: ["id", "createdAt", "startupId", "accountId"],
     hitlConfidenceThreshold: 0.7,
   },
@@ -166,15 +160,12 @@ const contactObjectType: ObjectTypeDefinition = {
     card: RetiredCrmRenderer,
     detail: RetiredCrmRenderer,
   },
-  // Contacts dedupe by `email | linkedinUrl | apolloPersonId`. Existing match
-  // → MERGE (contacts accumulate detail across enrichment passes; a naive
-  // UPDATE would lose prior signals). `email` is the minimum viable identity.
-  // `createdAt`/`startupId`/`accountId` are NEVER overwritten.
+  // Email stays in the CRM, so the pointer cannot require it.
   crudPolicy: {
     onMatch: "merge",
     onNoMatch: "create",
     mergeableFields: ["customProperties", "externalIds", "defaultProperties"],
-    requiredFields: ["email"],
+    requiredFields: ["name", "external_id", "external_source"],
     preserveOnUpdate: ["id", "createdAt", "startupId", "accountId"],
   },
 };

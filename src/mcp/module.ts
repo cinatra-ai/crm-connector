@@ -245,12 +245,14 @@ export async function writeContactPointer(contact: CrmContact, origin: CrmOrigin
   }
 }
 
-const ContactIdSchema = z.object({ id: z.string().min(1) });
+const ID_GUIDANCE = "Pass each CRM id unchanged as returned by these tools.";
+const RecordIdSchema = z.string().min(1).describe(ID_GUIDANCE);
+const ContactIdSchema = z.object({ id: RecordIdSchema });
 const ContactCreateSchema = z.object({
   name: z.string().min(1),
   email: z.string().email().optional().nullable(),
   title: z.string().optional().nullable(),
-  accountId: z.string().optional().nullable(),
+  accountId: z.string().optional().nullable().describe(ID_GUIDANCE),
   inLists: z.array(z.string()).optional(),
   apolloPersonId: z.string().optional().nullable(),
   enrichmentStatus: z.string().optional().nullable(),
@@ -258,7 +260,7 @@ const ContactCreateSchema = z.object({
   twitterHandle: z.string().optional().nullable(),
 });
 const ContactUpdateSchema = z.object({
-  id: z.string().min(1),
+  id: RecordIdSchema,
   patch: ContactCreateSchema.partial(),
 });
 const SearchSchema = z.object({
@@ -267,7 +269,7 @@ const SearchSchema = z.object({
 });
 const FindByEmailSchema = z.object({ email: z.string().email() });
 
-const AccountIdSchema = z.object({ id: z.string().min(1) });
+const AccountIdSchema = z.object({ id: RecordIdSchema });
 const AccountCreateSchema = z.object({
   name: z.string().min(1),
   domainName: z.string().optional().nullable(),
@@ -275,11 +277,11 @@ const AccountCreateSchema = z.object({
   apolloOrganizationId: z.string().optional().nullable(),
 });
 const AccountUpdateSchema = z.object({
-  id: z.string().min(1),
+  id: RecordIdSchema,
   patch: AccountCreateSchema.partial(),
 });
 
-const ListIdSchema = z.object({ id: z.string().min(1) });
+const ListIdSchema = z.object({ id: RecordIdSchema });
 const ListCreateSchema = z.object({
   slug: z.string().min(1),
   name: z.string().min(1),
@@ -290,12 +292,12 @@ const ListSearchSchema = z.object({
   objectType: z.enum(["contact", "account"]).optional(),
 });
 const ListMembersGetSchema = z.object({
-  listId: z.string().min(1),
+  listId: RecordIdSchema,
   limit: z.number().int().positive().max(500).optional(),
 });
 const ListMembershipSchema = z.object({
-  listId: z.string().min(1),
-  objectId: z.string().min(1),
+  listId: RecordIdSchema,
+  objectId: RecordIdSchema,
   objectType: z.enum(["contact", "account"]),
 });
 
@@ -336,7 +338,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
     "crm_contact_get",
     {
       title: "crm_contact_get",
-      description: "Get a CRM contact by id.",
+      description: `Get a CRM contact by id. ${ID_GUIDANCE}`,
       inputSchema: ContactIdSchema,
       ...NO_OUTWARD,
     },
@@ -346,28 +348,19 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
     "crm_contact_create",
     {
       title: "crm_contact_create",
-      description:
-        "Create a CRM contact. Writes both the provider record and the cinatra.objects pointer row in one handler.",
+      description: `Create a CRM contact and its cinatra.objects pointer. ${ID_GUIDANCE}`,
       inputSchema: ContactCreateSchema,
     },
-    async (raw) => {
-      const { record, origin } = await crmWrites.createContact(ContactCreateSchema.parse(raw));
-      await writeContactPointer(record, origin);
-      return jsonResult(record);
-    },
+    async (raw) => jsonResult(await crmWrites.createContact(ContactCreateSchema.parse(raw), writeContactPointer)),
   );
   server.registerTool(
     "crm_contact_update",
     {
       title: "crm_contact_update",
-      description: "Update a CRM contact by id.",
+      description: `Update a CRM contact by id. ${ID_GUIDANCE}`,
       inputSchema: ContactUpdateSchema,
     },
-    async (raw) => {
-      const { record, origin } = await crmWrites.updateContact(ContactUpdateSchema.parse(raw));
-      await writeContactPointer(record, origin);
-      return jsonResult(record);
-    },
+    async (raw) => jsonResult(await crmWrites.updateContact(ContactUpdateSchema.parse(raw), writeContactPointer)),
   );
   server.registerTool(
     "crm_contact_find_by_email",
@@ -395,7 +388,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
     "crm_account_get",
     {
       title: "crm_account_get",
-      description: "Get a CRM account by id.",
+      description: `Get a CRM account by id. ${ID_GUIDANCE}`,
       inputSchema: AccountIdSchema,
       ...NO_OUTWARD,
     },
@@ -408,24 +401,16 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       description: "Create a CRM account.",
       inputSchema: AccountCreateSchema,
     },
-    async (raw) => {
-      const { record, origin } = await crmWrites.createAccount(AccountCreateSchema.parse(raw));
-      await writeAccountPointer(record, origin);
-      return jsonResult(record);
-    },
+    async (raw) => jsonResult(await crmWrites.createAccount(AccountCreateSchema.parse(raw), writeAccountPointer)),
   );
   server.registerTool(
     "crm_account_update",
     {
       title: "crm_account_update",
-      description: "Update a CRM account by id.",
+      description: `Update a CRM account by id. ${ID_GUIDANCE}`,
       inputSchema: AccountUpdateSchema,
     },
-    async (raw) => {
-      const { record, origin } = await crmWrites.updateAccount(AccountUpdateSchema.parse(raw));
-      await writeAccountPointer(record, origin);
-      return jsonResult(record);
-    },
+    async (raw) => jsonResult(await crmWrites.updateAccount(AccountUpdateSchema.parse(raw), writeAccountPointer)),
   );
 
   // --------- Lists (6 primitives) ---------
@@ -443,7 +428,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
     "crm_list_get",
     {
       title: "crm_list_get",
-      description: "Get a CRM list by id.",
+      description: `Get a CRM list by id. ${ID_GUIDANCE}`,
       inputSchema: ListIdSchema,
       ...NO_OUTWARD,
     },
@@ -462,7 +447,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
     "crm_list_members_get",
     {
       title: "crm_list_members_get",
-      description: "List the contact + account ids belonging to a CRM list.",
+      description: `List the contact + account ids belonging to a CRM list. ${ID_GUIDANCE}`,
       inputSchema: ListMembersGetSchema,
       ...NO_OUTWARD,
     },
@@ -472,7 +457,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
     "crm_list_member_add",
     {
       title: "crm_list_member_add",
-      description: "Add a contact or account to a CRM list (patches the member's inLists array).",
+      description: `Add a contact or account to a CRM list (patches the member's inLists array). ${ID_GUIDANCE}`,
       inputSchema: ListMembershipSchema,
     },
     async (raw) => {
@@ -484,7 +469,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
     "crm_list_member_remove",
     {
       title: "crm_list_member_remove",
-      description: "Remove a contact or account from a CRM list.",
+      description: `Remove a contact or account from a CRM list. ${ID_GUIDANCE}`,
       inputSchema: ListMembershipSchema,
     },
     async (raw) => {
