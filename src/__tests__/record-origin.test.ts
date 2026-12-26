@@ -389,6 +389,94 @@ describe("record ids through the registered tools", () => {
   ];
 
   type Reader = ReturnType<typeof activate>["reader"];
+
+  const search = () => ({ query: "Test", limit: 2 });
+  const listSearch = () => ({ query: "Group", objectType: "contact" });
+  const contactFields = (v: typeof bare) => ({ name: "Test", accountId: v.account, inLists: ["group"] });
+  const accountFields = () => ({ name: "Group", inLists: ["group"] });
+  const membership = (v: typeof bare) => ({ listId: v.list, objectId: v.contact, objectType: "contact" });
+  const { contact: contacts, account: accounts, list: lists } = crmFacade;
+  type Method = (input: never, instanceId?: string) => Promise<unknown>;
+  // red-first-pin: contact.get keeps its input
+  // red-first-pin: account.get keeps its input
+  // red-first-pin: list.get keeps its input
+  const calls: [string, Method | "reader", string, (v: typeof bare) => Record<string, unknown>, unknown][] = [
+    ["contact.search", contacts.search, "searchContacts", search, []],
+    ["contact.get", contacts.get, "getContact", v => ({ id: v.contact }), contact],
+    ["contact.create", contacts.create, "createContact", contactFields, contact],
+    ["contact.update", contacts.update, "updateContact", v => ({ id: v.contact, patch: contactFields(v) }), contact],
+    ["contact.findByEmail", contacts.findByEmail, "findContactByEmail", () => ({ email }), contact],
+    ["account.search", accounts.search, "searchAccounts", search, []],
+    ["account.get", accounts.get, "getAccount", v => ({ id: v.account }), account],
+    ["account.create", accounts.create, "createAccount", accountFields, account],
+    ["account.update", accounts.update, "updateAccount", v => ({ id: v.account, patch: accountFields() }), account],
+    ["list.search", lists.search, "searchLists", listSearch, []],
+    ["list.get", lists.get, "getList", v => ({ id: v.list }), list],
+    ["list.create", lists.create, "createList", () => ({ name: "Group", slug: "group", objectType: "contact" }), list],
+    ["list.membersGet", lists.membersGet, "getListMembers", v => ({ listId: v.list, limit: 2 }), members],
+    ["list.memberAdd", lists.memberAdd, "addListMember", membership, undefined],
+    ["list.memberRemove", lists.memberRemove, "removeListMember", membership, undefined],
+    ["crm-list-reader.searchLists", "reader", "searchLists", listSearch, []],
+  ];
+
+  function change(input: Record<string, unknown>) {
+    const other = recordId({ providerId: ONE, workspaceId: "ws-1" }, "42");
+    const replacements: Record<string, unknown> = {
+      id: other, accountId: other, listId: other, objectId: other, objectType: "account",
+      query: "Other", limit: 5, email: "other@example.invalid", name: "Other", slug: "other",
+    };
+    for (const key of Object.keys(input)) {
+      if (key === "patch") {
+        change(input.patch as Record<string, unknown>);
+        input.patch = { name: "Replacement" };
+      } else if (key === "inLists") {
+        (input.inLists as string[])[0] = "other";
+      } else {
+        input[key] = replacements[key];
+      }
+    }
+  }
+
+  for (const [name, call, method, fields, result] of calls) {
+    it(`${name} keeps its input while the workspace is pending`, async () => {
+      let answer!: (value: { workspaceId: string }) => void;
+      const describeWorkspace = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
+      const operation = vi.fn(async () => result);
+      const { reader } = activate(provider({ describeWorkspace, [method]: operation }));
+      const input = fields(original);
+      const pending = call === "reader"
+        ? reader.searchLists(input as { query: string })
+        : call(input as never, "instance");
+      await vi.waitFor(() => expect(describeWorkspace).toHaveBeenCalledOnce());
+      change(input);
+      answer({ workspaceId: "ws-1" });
+      await pending;
+      expect(operation.mock.calls).toStrictEqual([[fields(bare)]]);
+    });
+  }
+
+  it("rejects an input that cannot be copied before asking the CRM", async () => {
+    activate();
+    const input = { query: "Test", extra: () => {} };
+    await expect(crmFacade.contact.search(input)).rejects.toThrow();
+    expect(resolveChosenProvider).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original contact when the provider reuses it during the pointer save", async () => {
+    const returned = { ...contact };
+    activate(provider({ createContact: vi.fn(async () => returned) }));
+    let finish!: () => void;
+    saveObject.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const pending = callTool("crm_contact_create", { name: "Test" });
+    await vi.waitFor(() => expect(saveObject).toHaveBeenCalledOnce());
+    Object.assign(returned, { id: "42", name: "Other", accountId: "43" });
+    finish();
+    expect((await pending).structuredContent).toStrictEqual(wrappedContact);
+    expect(saveObject.mock.calls[0]![0].rawData).toStrictEqual({
+      type: "contact", external_id: "7", name: "Test", external_source: ONE, external_workspace: "ws-1",
+    });
+  });
+
   const entrances = [
     ...cases.map(({ tool, input }) => ({
       name: tool,

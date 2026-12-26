@@ -2,6 +2,12 @@ import type { CrmList } from "./contract";
 import { usableId, type CrmConnection } from "./deps";
 import type { CrmOrigin } from "./integration/pointer-writer-core";
 
+export function withCopiedInput<Input, Args extends unknown[], Result>(
+  method: (input: Input, ...args: Args) => Promise<Result>,
+) {
+  return async (input: Input, ...args: Args) => method(structuredClone(input), ...args);
+}
+
 export function recordId({ providerId, workspaceId }: CrmOrigin, id: string): string {
   if (!usableId(id)) {
     throw new Error("The CRM returned an unusable record id.");

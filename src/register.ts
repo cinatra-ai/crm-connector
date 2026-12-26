@@ -52,7 +52,7 @@ import {
   writeCrmPointerWith,
   type CrmPointerPayload,
 } from "./integration/pointer-writer-core";
-import { searchLists } from "./record-id";
+import { searchLists, withCopiedInput } from "./record-id";
 import type { CrmList } from "./contract";
 
 const PACKAGE_NAME = "@cinatra-ai/crm-connector";
@@ -111,12 +111,12 @@ export function register(ctx: ExtensionHostContext): void {
   // tells the administrator what to do — never a silent empty result (the
   // HOST consumer owns its degraded-to-empty policy).
   const listReaderImpl = {
-    searchLists: async (input: {
+    searchLists: withCopiedInput(async (input: {
       query: string;
       objectType?: "contact" | "account";
     }): Promise<CrmList[]> => {
       return searchLists(await connectChosenCrm(ctx.capabilities, ["searchLists"]), input);
-    },
+    }),
   };
   ctx.capabilities.registerProvider("crm-list-reader", {
     packageName: PACKAGE_NAME,
