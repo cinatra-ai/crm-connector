@@ -24,7 +24,7 @@ describe("CRM tool registrations", () => {
   it("states outward for all fifteen tools", () => {
     const subject = { artifactId: "artifactId", representationRevisionId: "representationRevisionId" };
     const revisionText = "recordJson";
-    const update = { subject, bind: { revisionText, fromRow: { id: { input: "recordId" } } } };
+    const update = { subject, bind: { revisionText, fromRow: { id: { input: "records", field: "recordId", key: "artifactId" } } } };
     expect(Object.fromEntries([...configs].map(([name, config]) => [name, config.outward]))).toStrictEqual({
       crm_contact_search: "none",
       crm_contact_get: "none",

@@ -313,7 +313,11 @@ const NO_OUTWARD = { outward: "none" as const };
 const LIST_WRITE = { outward: {} };
 const subject = { artifactId: "artifactId", representationRevisionId: "representationRevisionId" };
 const UPDATE = {
-  outward: { subject, bind: { revisionText: "recordJson", fromRow: { id: { input: "recordId" } } } },
+  // cinatra#4860: the id comes from the record that names this item in the card's "records" list row.
+  outward: {
+    subject,
+    bind: { revisionText: "recordJson", fromRow: { id: { input: "records", field: "recordId", key: "artifactId" } } },
+  },
 };
 const CREATE_CONTACT = {
   outward: { subject, bind: { revisionText: "recordJson", fromRow: { accountId: { input: "accountId" } } } },
