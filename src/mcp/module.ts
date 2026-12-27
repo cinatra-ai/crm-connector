@@ -25,13 +25,13 @@ import { recordInput, reviewFields } from "./record-input";
 // through the host `jobs` port (`getCrmDeps().enqueueJob`, bound from
 // `ctx.jobs.enqueue` by register(ctx)) instead of a `@/lib/background-jobs`
 // value import. The job NAME is a stable serialization id owned by the host's
-// `BACKGROUND_JOB_NAMES.TWENTY_POINTER_REPAIR` ("twenty-pointer-repair") —
+// `BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR` ("crm-pointer-repair") —
 // the host's static worker dispatcher remains the single authority (an
 // unrecognised name is rejected at dispatch, not at enqueue). Declared ONCE
 // here (never scattered literals); changing it is a cross-repo contract
 // break, same discipline as the gmail connector's "email-system-development"
 // config key.
-const TWENTY_POINTER_REPAIR_JOB = "twenty-pointer-repair";
+const CRM_POINTER_REPAIR_JOB = "crm-pointer-repair";
 
 // D8 — pointer-write-back. After every crm_account/contact create+update the
 // handlers persist a minimal pointer row in cinatra.objects via the in-process
@@ -47,7 +47,7 @@ const TWENTY_POINTER_REPAIR_JOB = "twenty-pointer-repair";
 //
 // Source is stamped `"agent"` so the projector's source-gate (project only
 // rows whose source is `agent` or `ui`) lets them through. Pointer-write
-// failures enqueue a TWENTY_POINTER_REPAIR BullMQ job (5 attempts,
+// failures enqueue a CRM_POINTER_REPAIR BullMQ job (5 attempts,
 // exponential backoff) — see `enqueuePointerRepairOrLog` below for the full
 // failure-policy rationale. The parent crm_*_create/update returns success
 // because Twenty has already accepted the write; the BullMQ worker heals the
@@ -86,7 +86,7 @@ function buildPointerActor(): Record<string, unknown> {
  * D8 — write a single CRM pointer row by discriminator. Idempotent on the
  * Twenty external_id via the object-type's identityKey (the pointer rows'
  * identity post-cutover is `external_id`, see register-object-types.ts). The
- * worker handler in src/lib/background-jobs.ts (case TWENTY_POINTER_REPAIR)
+ * worker handler in src/lib/background-jobs.ts (case CRM_POINTER_REPAIR)
  * calls this with `{ ..., orgId, userId }` so the actor can be reconstructed
  * outside the MCP ALS frame; inline callers omit the actor and fall back to
  * `buildPointerActor()` which reads via the host-bound CRM request-actor resolver.
@@ -130,7 +130,7 @@ export async function writePointerByType(payload: CrmPointerPayload): Promise<vo
  *      the BullMQ worker process has no MCP ALS frame and would otherwise
  *      rehydrate an actor without orgId, deterministically failing
  *      `objects_save`'s "actor.orgId is null" guard on every retry.
- *   2. Enqueue a durable TWENTY_POINTER_REPAIR job (5 attempts, exponential
+ *   2. Enqueue a durable CRM_POINTER_REPAIR job (5 attempts, exponential
  *      backoff) carrying { type, externalId, name, providerId, workspaceId,
  *      orgId, userId }. Provider and workspace are the ones that accepted the
  *      write; the job never asks for them again.
@@ -167,11 +167,11 @@ async function enqueuePointerRepairOrLog(
   const orgId = requestCtx?.orgId ?? null;
   const userId = requestCtx?.userId ?? null;
   process.stderr.write(
-    `[crm-connector] ${payload.type} pointer-write failed (external_id=${payload.externalId}, orgId=${orgId ?? "null"}): ${cause}; enqueueing TWENTY_POINTER_REPAIR\n`,
+    `[crm-connector] ${payload.type} pointer-write failed (external_id=${payload.externalId}, orgId=${orgId ?? "null"}): ${cause}; enqueueing CRM_POINTER_REPAIR\n`,
   );
   try {
     await getCrmDeps().enqueueJob(
-      TWENTY_POINTER_REPAIR_JOB,
+      CRM_POINTER_REPAIR_JOB,
       {
         type: payload.type,
         externalId: payload.externalId,

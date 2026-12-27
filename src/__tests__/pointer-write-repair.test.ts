@@ -2,7 +2,7 @@
 //
 // When the inline `objects_save` write fails after Twenty has already
 // accepted the create/update, the helpers MUST enqueue a
-// TWENTY_POINTER_REPAIR BullMQ job so the projection chain (pointer row →
+// CRM_POINTER_REPAIR BullMQ job so the projection chain (pointer row →
 // outbox → Graphiti) can heal out of band. These tests verify that
 // contract on both writers (account / contact) and the no-op behavior on
 // the success path.
@@ -32,7 +32,7 @@ const { objectsSaveMock, enqueueMock } = vi.hoisted(() => ({
 // — cinatra#172 Stage H1), so the tests stub the deps slot via
 // `registerCrmConnector({ enqueueJob: enqueueMock, … })` in `beforeEach`
 // instead of `vi.mock("@/lib/background-jobs")`. The asserted job name stays
-// the frozen "twenty-pointer-repair" queue-name contract.
+// the frozen "crm-pointer-repair" queue-name contract.
 
 // The CRM request-actor resolver is host-injected via the SDK DI slot.
 // module.ts reads the current request identity through
@@ -105,7 +105,7 @@ describe("pointer-write durable repair", () => {
     expect(call.typeHint).toBe("@cinatra-ai/entity-contacts:contact");
   });
 
-  it("account failure path enqueues TWENTY_POINTER_REPAIR with attempts/backoff + captured orgId/userId", async () => {
+  it("account failure path enqueues CRM_POINTER_REPAIR with attempts/backoff + captured orgId/userId", async () => {
     objectsSaveMock.mockRejectedValueOnce(new Error("DB transient"));
     enqueueMock.mockResolvedValueOnce(undefined);
 
@@ -116,7 +116,7 @@ describe("pointer-write durable repair", () => {
 
     expect(enqueueMock).toHaveBeenCalledOnce();
     const [jobName, payload, options] = enqueueMock.mock.calls[0]!;
-    expect(jobName).toBe("twenty-pointer-repair");
+    expect(jobName).toBe("crm-pointer-repair");
     // orgId/userId MUST be captured at enqueue time so the BullMQ worker
     // can rehydrate a valid actor — the worker process has no MCP request
     // store, so without these the synthesised actor would have orgId=null
@@ -135,7 +135,7 @@ describe("pointer-write durable repair", () => {
     });
   });
 
-  it("contact failure path enqueues TWENTY_POINTER_REPAIR with contact discriminator", async () => {
+  it("contact failure path enqueues CRM_POINTER_REPAIR with contact discriminator", async () => {
     objectsSaveMock.mockRejectedValueOnce(new Error("authz denied"));
     enqueueMock.mockResolvedValueOnce(undefined);
 
@@ -261,12 +261,12 @@ describe("pointer-write durable repair", () => {
   it("cold-worker regression: registerCrmObjectTypes is exported from the package barrel for the BullMQ worker to call before writePointerByType", async () => {
     // A BullMQ worker that boots without going
     // through createCrmModule() has no CRM types registered. When the
-    // worker dispatches TWENTY_POINTER_REPAIR and calls writePointerByType,
+    // worker dispatches CRM_POINTER_REPAIR and calls writePointerByType,
     // objects_save's classifier fast-path
     // (`objectTypeRegistry.resolve(typeHint)`) would miss and fall through
     // to LLM classification — potentially failing without an LLM provider
     // or misclassifying the minimal pointer row. The worker handler in
-    // src/lib/background-jobs.ts (TWENTY_POINTER_REPAIR case) MUST
+    // src/lib/background-jobs.ts (CRM_POINTER_REPAIR case) MUST
     // dynamic-import + call `registerCrmObjectTypes` before invoking
     // `writePointerByType`. This test guards the barrel export contract.
     const barrel = await import("../index");

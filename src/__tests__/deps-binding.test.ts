@@ -126,13 +126,13 @@ describe("register(ctx) — host-deps slot binding (cinatra#172 Stage H1)", () =
 
     await expect(
       getCrmDeps().enqueueJob(
-        "twenty-pointer-repair",
+        "crm-pointer-repair",
         { type: "account", externalId: "a-1", name: "Acme" },
         { attempts: 5 },
       ),
     ).resolves.toEqual({ id: "job-1" });
     expect(enqueueMock).toHaveBeenCalledWith(
-      "twenty-pointer-repair",
+      "crm-pointer-repair",
       { type: "account", externalId: "a-1", name: "Acme" },
       { attempts: 5 },
     );
@@ -178,8 +178,8 @@ describe("register(ctx) — host-deps slot binding (cinatra#172 Stage H1)", () =
     register(probe.ctx);
 
     // The slot still forwards to the LIVE ports — not the probe no-op.
-    await getCrmDeps().enqueueJob("twenty-pointer-repair", { x: 1 });
-    expect(live.enqueueMock).toHaveBeenCalledWith("twenty-pointer-repair", { x: 1 }, undefined);
+    await getCrmDeps().enqueueJob("crm-pointer-repair", { x: 1 });
+    expect(live.enqueueMock).toHaveBeenCalledWith("crm-pointer-repair", { x: 1 }, undefined);
     expect(probe.probeEnqueueNoop).not.toHaveBeenCalled();
   });
 });
