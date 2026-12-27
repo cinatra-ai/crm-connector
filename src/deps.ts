@@ -51,7 +51,7 @@ export interface CrmConnectorDeps {
   getActor: () => Promise<CrmActorSummary>;
 
   /** Enqueue a durable background job on the host queue. `jobName` must be a
-   *  host-recognised name (see TWENTY_POINTER_REPAIR_JOB in mcp/module.ts). */
+   *  host-recognised name (see CRM_POINTER_REPAIR_JOB in mcp/module.ts). */
   enqueueJob: (
     jobName: string,
     payload: Record<string, unknown>,
