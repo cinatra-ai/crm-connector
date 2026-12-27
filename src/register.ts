@@ -12,7 +12,7 @@
 //     PROBE runs this register against an inert recorder but with REAL
 //     capability READS — an eager call here would mutate live registries
 //     mid-probe).
-//   - `crm-pointer-writer`: the host's twenty-pointer-repair job writes CRM
+//   - `crm-pointer-writer`: the host's crm-pointer-repair job writes CRM
 //     pointer rows through this impl. The impl owns the
 //     register-types-before-write ordering (the objects_save classifier
 //     fast-path) via the shared pointer-writer core.
