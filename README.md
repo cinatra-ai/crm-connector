@@ -23,4 +23,4 @@ Cinatra’s 15 `crm_*` MCP tools route contact, account and list operations to t
 - Provider-agnostic verbs — agents call the same tools for every CRM
 - Cinatra-shaped types — provider shapes collapse to Cinatra's shared `contact` / `account` / `list` types at the facade
 - Durable pointer repair — failed pointer writes are retried with exponential backoff and a stderr fallback
-- All seven writes declare outward effects. For contact and account writes, an agent supplies `artifactId` and `representationRevisionId`. The host fills `recordJson` from the released revision and any required row values. Separate write fields are refused.
+- Contact and account writes act outward. In a run, an agent passes only `artifactId` and `representationRevisionId`; the host fills `recordJson` with that version. Every value is read from there: `crmId` (an update needs it, a create refuses it) and a contact's `companyCrmId` included

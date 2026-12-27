@@ -16,7 +16,7 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
-- All seven CRM writes declare outward effects. Contact and account writes can use a released item revision and reject conflicting fields (0.1.7).
+- The four writes of a contact and an account state that they act outward. A call for a reviewed item takes every value from the released version of the item, also the ID of an existing record and the company of a contact (0.1.7).
 
 - fix(test): crm-contact-finder asserts the real extension import paths (../components/ui + @cinatra-ai/sdk-ui) (#1)
 - ci: adopt source-leak-gate (#2)

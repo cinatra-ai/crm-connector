@@ -110,14 +110,15 @@ describe("released CRM records", () => {
   const contact = (fields: object) => JSON.stringify({ cinatraCrmRecord: 1, kind: "contact", ...fields });
   const company = (fields: object) => JSON.stringify({ cinatraCrmRecord: 1, kind: "company", ...fields });
 
-  it("writes only reviewed contact fields and the separately supplied account", async () => {
+  it("writes only the reviewed contact fields, with the company the item names", async () => {
     const crm = provider();
     activate(crm);
     const recordJson = contact({
       fullName: " Ada ", firstName: "Ignored", email: " ada@example.org ", jobTitle: " Engineer ",
-      linkedinUrl: " https://example.org/ada ", accountId: "other", inLists: ["other"],
+      linkedinUrl: " https://example.org/ada ", companyName: "Example", companyCrmId: ` ${SEVEN} `,
+      accountId: "other", inLists: ["other"],
     });
-    await callTool("crm_contact_create", { ...item, accountId: SEVEN, recordJson });
+    await callTool("crm_contact_create", { ...item, recordJson });
     expect(crm.createContact.mock.calls).toStrictEqual([[{
       name: "Ada", email: "ada@example.org", title: "Engineer",
       linkedinUrl: "https://example.org/ada", accountId: "7",
@@ -135,15 +136,15 @@ describe("released CRM records", () => {
     expect(crm.createContact).toHaveBeenCalledWith(expect.objectContaining({ name }));
   });
 
-  it("updates only nonblank fields on the supplied record", async () => {
+  it("updates only nonblank fields on the record the item names", async () => {
     const crm = provider();
     activate(crm);
     await callTool("crm_contact_update", {
-      ...item, id: SEVEN,
-      recordJson: contact({ id: "other", jobTitle: " CEO ", linkedinUrl: " ", email: null }),
+      ...item,
+      recordJson: contact({ crmId: SEVEN, id: "other", companyName: "Example", jobTitle: " CEO ", linkedinUrl: " ", email: null }),
     });
     await callTool("crm_account_update", {
-      ...item, id: SEVEN, recordJson: company({ id: "other", name: " Example ", domain: "  " }),
+      ...item, recordJson: company({ crmId: ` ${SEVEN} `, id: "other", name: " Example ", domain: "  " }),
     });
     expect(crm.updateContact.mock.calls).toStrictEqual([[{ id: "7", patch: { title: "CEO" } }]]);
     expect(crm.updateAccount.mock.calls).toStrictEqual([[{ id: "7", patch: { name: "Example" } }]]);
@@ -165,7 +166,15 @@ describe("released CRM records", () => {
     ["crm_account_update", item, /id.*patch/],
     ["crm_contact_update", { id: SEVEN }, /patch/],
     ["crm_contact_update", { patch: {} }, /id/],
-    ["crm_account_update", { recordJson: company({ name: "A" }) }, /id/],
+    ["crm_account_update", { recordJson: company({ name: "A" }) }, /no CRM ID .* company to update/],
+    ["crm_contact_update", { recordJson: contact({ fullName: "A", crmId: " " }) }, /no CRM ID .* contact to update/],
+    ["crm_contact_update", { recordJson: contact({ fullName: "A", crmId: 7 }) }, /crmId is not text/],
+    ["crm_account_create", { recordJson: company({ name: "A", crmId: SEVEN }) }, /already in the CRM/],
+    ["crm_contact_create", { recordJson: contact({ fullName: "A", crmId: SEVEN }) }, /already in the CRM/],
+    ["crm_account_create", { recordJson: company({ name: "A", crmId: 7 }) }, /crmId is not text/],
+    ["crm_contact_create", { recordJson: contact({ fullName: "A", companyName: "Example" }) }, /companyCrmId/],
+    ["crm_contact_create", { recordJson: contact({ fullName: "A", companyDomain: "example.org" }) }, /companyCrmId/],
+    ["crm_contact_create", { recordJson: contact({ fullName: "A", companyCrmId: 7 }) }, /companyCrmId is not text/],
     ["crm_contact_create", { recordJson: "" }, /recordJson/],
     ["crm_contact_create", { recordJson: "null" }, /recordJson/],
     ["crm_contact_create", { recordJson: JSON.stringify({ kind: "contact", fullName: "A" }) }, /recordJson/],
@@ -174,13 +183,15 @@ describe("released CRM records", () => {
     ["crm_contact_create", { recordJson: company({ fullName: "A" }) }, /contact/],
     ["crm_contact_create", { recordJson: contact({ jobTitle: "CEO" }) }, /name/],
     ["crm_account_create", { recordJson: company({ domain: " " }) }, /name/],
-    ["crm_account_update", { id: SEVEN, recordJson: company({ website: "example.org" }) }, /field/],
-    ["crm_contact_update", { id: SEVEN, recordJson: contact({ email: " " }) }, /field/],
+    ["crm_account_update", { recordJson: company({ crmId: SEVEN, website: "example.org" }) }, /field/],
+    ["crm_contact_update", { recordJson: contact({ crmId: SEVEN, email: " " }) }, /field/],
     ["crm_account_create", { recordJson: company({ name: "A" }), name: "B" }, /recordJson/],
     ["crm_contact_create", { recordJson: contact({ fullName: "A" }), email: null }, /recordJson/],
     ["crm_contact_create", { recordJson: contact({ fullName: "A" }), inLists: [] }, /recordJson/],
-    ["crm_contact_update", { id: SEVEN, recordJson: contact({ fullName: "A" }), patch: {} }, /recordJson/],
-    ["crm_account_update", { id: SEVEN, recordJson: company({ name: "A" }), patch: {} }, /recordJson/],
+    ["crm_contact_update", { recordJson: contact({ fullName: "A", crmId: SEVEN }), patch: {} }, /recordJson/],
+    ["crm_account_update", { recordJson: company({ name: "A", crmId: SEVEN }), patch: {} }, /recordJson/],
+    ["crm_account_update", { recordJson: company({ name: "A", crmId: SEVEN }), id: "other" }, /recordJson/],
+    ["crm_contact_create", { recordJson: contact({ fullName: "A" }), accountId: SEVEN }, /recordJson/],
   ];
   it.each(rejected)("%s refuses %j before writing", async (tool, input, reason) => {
     activate();

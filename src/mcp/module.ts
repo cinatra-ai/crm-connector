@@ -310,19 +310,15 @@ function jsonResult<T>(value: T) {
 }
 
 const NO_OUTWARD = { outward: "none" as const };
-const LIST_WRITE = { outward: {} };
-const subject = { artifactId: "artifactId", representationRevisionId: "representationRevisionId" };
-const UPDATE = {
-  // cinatra#4860: the id comes from the record that names this item in the card's "records" list row.
+// cinatra#7949: the four writes of a contact or a company name the reviewed item and its version, and the host fills in
+// that version's text. Every value comes from there, the ID of an existing record and a contact's company included; no
+// value comes from a row of the card. The three list writes state nothing yet (cinatra#7950).
+const RECORD_WRITE = {
   outward: {
-    subject,
-    bind: { revisionText: "recordJson", fromRow: { id: { input: "records", field: "recordId", key: "artifactId" } } },
+    subject: { artifactId: "artifactId", representationRevisionId: "representationRevisionId" },
+    bind: { revisionText: "recordJson" },
   },
 };
-const CREATE_CONTACT = {
-  outward: { subject, bind: { revisionText: "recordJson", fromRow: { accountId: { input: "accountId" } } } },
-};
-const CREATE_ACCOUNT = { outward: { subject, bind: { revisionText: "recordJson" } } };
 
 export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): void {
   // --------- Contacts (5 primitives) ---------
@@ -353,7 +349,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       description:
         "Create a CRM contact. Writes both the provider record and the cinatra.objects pointer row in one handler.",
       inputSchema: ContactCreateSchema.partial().extend(reviewFields),
-      ...CREATE_CONTACT,
+      ...RECORD_WRITE,
     },
     async (raw) => {
       const input = ContactCreateSchema.parse(recordInput(raw, "contact", "create"));
@@ -366,7 +362,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_contact_update",
       description: "Update a CRM contact by id.",
       inputSchema: ContactUpdateSchema.partial().extend(reviewFields),
-      ...UPDATE,
+      ...RECORD_WRITE,
     },
     async (raw) => {
       const input = ContactUpdateSchema.parse(recordInput(raw, "contact", "update"));
@@ -411,7 +407,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_account_create",
       description: "Create a CRM account.",
       inputSchema: AccountCreateSchema.partial().extend(reviewFields),
-      ...CREATE_ACCOUNT,
+      ...RECORD_WRITE,
     },
     async (raw) => {
       const input = AccountCreateSchema.parse(recordInput(raw, "company", "create"));
@@ -424,7 +420,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_account_update",
       description: "Update a CRM account by id.",
       inputSchema: AccountUpdateSchema.partial().extend(reviewFields),
-      ...UPDATE,
+      ...RECORD_WRITE,
     },
     async (raw) => {
       const input = AccountUpdateSchema.parse(recordInput(raw, "company", "update"));
@@ -459,7 +455,6 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_list_create",
       description: "Create a CRM list (Twenty View filtered on the inLists slug).",
       inputSchema: ListCreateSchema,
-      ...LIST_WRITE,
     },
     async (raw) => jsonResult(await crmFacade.list.create(ListCreateSchema.parse(raw))),
   );
@@ -479,7 +474,6 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_list_member_add",
       description: "Add a contact or account to a CRM list (patches the member's inLists array).",
       inputSchema: ListMembershipSchema,
-      ...LIST_WRITE,
     },
     async (raw) => {
       await crmFacade.list.memberAdd(ListMembershipSchema.parse(raw));
@@ -492,7 +486,6 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_list_member_remove",
       description: "Remove a contact or account from a CRM list.",
       inputSchema: ListMembershipSchema,
-      ...LIST_WRITE,
     },
     async (raw) => {
       await crmFacade.list.memberRemove(ListMembershipSchema.parse(raw));

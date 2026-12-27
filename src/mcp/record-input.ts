@@ -14,7 +14,7 @@ function refuse(reason: string): never {
   throw new Error(`${reason}, so nothing was written.`);
 }
 
-function revisionFields(json: string, kind: Kind) {
+function readRecord(json: string, kind: Kind) {
   let item: unknown;
   try {
     item = JSON.parse(json);
@@ -33,11 +33,18 @@ function revisionFields(json: string, kind: Kind) {
     const value = record[key];
     return typeof value === "string" ? value.trim() : "";
   }
+  // An ID the item holds in another form is refused, never read as "no ID".
+  function id(key: string) {
+    const value = record[key];
+    if (value != null && typeof value !== "string") refuse(`The item's ${key} is not text`);
+    return text(key);
+  }
 
+  const crmId = id("crmId");
   if (kind === "company") {
     const domainName = text("domain");
     const name = text("name") || domainName;
-    return { ...(name && { name }), ...(domainName && { domainName }) };
+    return { crmId, companyCrmId: "", company: "", fields: { ...(name && { name }), ...(domainName && { domainName }) } };
   }
 
   const email = text("email");
@@ -45,35 +52,39 @@ function revisionFields(json: string, kind: Kind) {
   const title = text("jobTitle");
   const linkedinUrl = text("linkedinUrl");
   return {
-    ...(name && { name }),
-    ...(email && { email }),
-    ...(title && { title }),
-    ...(linkedinUrl && { linkedinUrl }),
+    crmId,
+    companyCrmId: id("companyCrmId"),
+    company: text("companyName") || text("companyDomain"),
+    fields: {
+      ...(name && { name }),
+      ...(email && { email }),
+      ...(title && { title }),
+      ...(linkedinUrl && { linkedinUrl }),
+    },
   };
 }
 
+/** The arguments of a write. A call for a reviewed item takes every value from the item's text and nothing else. */
 export function recordInput(raw: unknown, kind: Kind, action: "create" | "update") {
   const input = argumentsSchema.parse(raw);
-  const update = action === "update";
   if (input.recordJson === undefined) {
-    const required = update ? ["id", "patch"] : ["name"];
+    const required = action === "update" ? ["id", "patch"] : ["name"];
     const missing = required.filter((key) => input[key] == null || input[key] === "");
     if (missing.length) refuse(`Missing ${missing.join(", ")}`);
     return input;
   }
 
-  const rowKey = update ? "id" : kind === "contact" ? "accountId" : undefined;
-  if (Object.keys(input).some((key) => key !== rowKey && !Object.hasOwn(reviewFields, key))) {
+  if (Object.keys(input).some((key) => !Object.hasOwn(reviewFields, key))) {
     refuse("recordJson cannot be combined with other write fields");
   }
-  const fields = revisionFields(input.recordJson, kind);
-  if (update) {
-    if (!input.id) refuse("Missing id");
-    if (!Object.keys(fields).length) refuse("recordJson has no field to change");
-    return { id: input.id, patch: fields };
+  const { crmId, companyCrmId, company, fields } = readRecord(input.recordJson, kind);
+  if (action === "update") {
+    if (!crmId) refuse(`The item holds no CRM ID (crmId) of the ${kind} to update`);
+    if (!Object.keys(fields).length) refuse("The item has no field to change");
+    return { id: crmId, patch: fields };
   }
-  if (!fields.name) refuse("Missing name in recordJson");
-  const accountId = input.accountId;
-  if (accountId == null || (typeof accountId === "string" && !accountId.trim())) return fields;
-  return { ...fields, accountId };
+  if (crmId) refuse(`The item holds the CRM ID (crmId) of a ${kind} that is already in the CRM, so it cannot be created`);
+  if (!fields.name) refuse(`The item has no name for the ${kind}`);
+  if (company && !companyCrmId) refuse("The item names a company but holds no CRM ID (companyCrmId) of it");
+  return { ...fields, ...(companyCrmId && { accountId: companyCrmId }) };
 }
