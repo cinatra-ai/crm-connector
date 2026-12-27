@@ -43,7 +43,7 @@ export type CrmActorSummary = {
 /**
  * The narrow surface of the host that the crm connector needs at runtime:
  * actor resolution (the auth gate), background-job enqueue (pointer repair)
- * and the chosen CRM provider (the facade and list reader).
+ * and the chosen CRM provider (the facade).
  */
 export interface CrmConnectorDeps {
   /** Resolve the current actor across cookie / MCP / worker / A2A contexts.

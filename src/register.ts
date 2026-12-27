@@ -16,11 +16,6 @@
 //     pointer rows through this impl. The impl owns the
 //     register-types-before-write ordering (the objects_save classifier
 //     fast-path) via the shared pointer-writer core.
-//   - `crm-list-reader`: the provider-agnostic LIST READ surface (cinatra#151
-//     Stage 4) — the host's agent-builder list picker resolves it at call
-//     time instead of value-importing this package's `crmFacade` export.
-//     Deliberately NARROW (least privilege): exactly the read member the host
-//     consumes today; mutation members stay off the capability surface.
 //
 // Transport-DI deps binding (cinatra#172 Stage H1): this entry ALSO binds the
 // connector's host-deps slot (`./deps`) by adapting the GRANTED
@@ -45,15 +40,13 @@ import type {
   HostObjectsIntegrationService,
   ObjectsProvider,
 } from "@cinatra-ai/sdk-extensions";
-import { connectBoundCrm, connectChosenCrm, registerCrmConnector } from "./deps";
+import { connectChosenCrm, registerCrmConnector } from "./deps";
 import { CRM_OBJECT_TYPE_DEFINITIONS } from "./integration/object-type-definitions";
 import {
   buildPointerActorFromIds,
   writeCrmPointerWith,
   type CrmPointerPayload,
 } from "./integration/pointer-writer-core";
-import { searchLists, withCopiedInput } from "./record-id";
-import type { CrmList } from "./contract";
 
 const PACKAGE_NAME = "@cinatra-ai/crm-connector";
 
@@ -79,44 +72,25 @@ export function register(ctx: ExtensionHostContext): void {
     impl: { registerObjectTypes },
   });
 
+  const pointerWriterImpl = {
+    writePointer: async (payload: CrmPointerPayload) => {
+      const provider = objectsProvider();
+      if (!provider) {
+        throw new Error(`${PACKAGE_NAME}: host objects surface is not wired`);
+      }
+      await writeCrmPointerWith(
+        provider,
+        payload,
+        buildPointerActorFromIds({
+          orgId: payload.orgId ?? null,
+          userId: payload.userId ?? null,
+        }),
+      );
+    },
+  };
   ctx.capabilities.registerProvider("crm-pointer-writer", {
     packageName: PACKAGE_NAME,
-    impl: {
-      writePointer: async (payload: CrmPointerPayload) => {
-        const provider = objectsProvider();
-        if (!provider) {
-          throw new Error(`${PACKAGE_NAME}: host objects surface is not wired`);
-        }
-        await writeCrmPointerWith(
-          provider,
-          payload,
-          buildPointerActorFromIds({
-            orgId: payload.orgId ?? null,
-            userId: payload.userId ?? null,
-          }),
-        );
-      },
-    },
-  });
-
-  // The provider-agnostic CRM LIST READ surface (cinatra#151 Stage 4): the
-  // host's agent-builder list picker resolves `crm-list-reader` from the
-  // capability registry instead of value-importing this package's `crmFacade`
-  // export. Deliberately NARROW (least privilege — the getNangoClient/
-  // shellTools precedent): exactly the read member the host consumes;
-  // mutation members are NOT exposed through the capability registry.
-  // A retained reader uses the current binding, just like the facade.
-  const listReaderImpl = {
-    searchLists: withCopiedInput(async (input: {
-      query: string;
-      objectType?: "contact" | "account";
-    }): Promise<CrmList[]> => {
-      return searchLists(await connectBoundCrm(["searchLists"]), input);
-    }),
-  };
-  ctx.capabilities.registerProvider("crm-list-reader", {
-    packageName: PACKAGE_NAME,
-    impl: listReaderImpl,
+    impl: pointerWriterImpl,
   });
 
   // Host-deps slot binding (cinatra#172 Stage H1) — REAL activations only,
@@ -132,14 +106,14 @@ export function register(ctx: ExtensionHostContext): void {
   // instance registered ABOVE is visible to `resolveProviders` iff the
   // registration sink was the REAL registry (the registry stores providers
   // by reference; the probe recorder swallows them) — so bind iff OUR
-  // `listReaderImpl` instance is live. A probe therefore leaves any existing
+  // `pointerWriterImpl` instance is live. A probe therefore leaves any existing
   // live binding untouched, and the new digest's REAL activation (after the
   // probe passes and the old digest is torn down) re-binds fresh resolvers.
   // The adapter closures still defer every port access to call time
   // (registration-only: no `ctx.authSession` / `ctx.jobs` read happens here).
   const liveRegistered = ctx.capabilities
-    .resolveProviders("crm-list-reader")
-    .some((provider) => provider.impl === listReaderImpl);
+    .resolveProviders("crm-pointer-writer")
+    .some((provider) => provider.impl === pointerWriterImpl);
   if (liveRegistered) {
     registerCrmConnector({
       getActor: () => ctx.authSession.getActor(),
