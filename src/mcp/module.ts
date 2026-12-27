@@ -19,6 +19,7 @@ import type { ExtensionMcpToolServer } from "@cinatra-ai/sdk-extensions";
 import { requireCrmRequestActorResolver, requireObjectsProvider } from "@cinatra-ai/sdk-extensions";
 import { getCrmDeps } from "../deps";
 import { z } from "zod";
+import { recordInput, reviewFields } from "./record-input";
 
 // FROZEN queue-name contract (cinatra#172 Stage H1). The repair enqueue goes
 // through the host `jobs` port (`getCrmDeps().enqueueJob`, bound from
@@ -308,19 +309,16 @@ function jsonResult<T>(value: T) {
   };
 }
 
-// cinatra#4515: a registration states whether its tool acts outward on a
-// person's behalf. The eight tools that only read state `outward: "none"`:
-// `crm_contact_search`, `crm_contact_get`, `crm_contact_find_by_email`,
-// `crm_account_search`, `crm_account_get`, `crm_list_search`, `crm_list_get` and
-// `crm_list_members_get` each call one search, get or find method of the chosen
-// CRM provider through the facade and write nothing, in the provider or in this
-// instance (no pointer row). The seven tools that create or change a record or a
-// list state nothing here yet. The statement lets the host tell "does not act
-// outward" from "nothing stated". It is a statement, not a permission: the host
-// still decides the tool by its own rules. A host older than SDK ABI 2.9.0
-// cannot read the value and holds the tool during an agent run. Spread from a
-// constant so an SDK config type without the field still accepts it.
 const NO_OUTWARD = { outward: "none" as const };
+const LIST_WRITE = { outward: {} };
+const subject = { artifactId: "artifactId", representationRevisionId: "representationRevisionId" };
+const UPDATE = {
+  outward: { subject, bind: { revisionText: "recordJson", fromRow: { id: { input: "recordId" } } } },
+};
+const CREATE_CONTACT = {
+  outward: { subject, bind: { revisionText: "recordJson", fromRow: { accountId: { input: "accountId" } } } },
+};
+const CREATE_ACCOUNT = { outward: { subject, bind: { revisionText: "recordJson" } } };
 
 export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): void {
   // --------- Contacts (5 primitives) ---------
@@ -350,18 +348,26 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_contact_create",
       description:
         "Create a CRM contact. Writes both the provider record and the cinatra.objects pointer row in one handler.",
-      inputSchema: ContactCreateSchema,
+      inputSchema: ContactCreateSchema.partial().extend(reviewFields),
+      ...CREATE_CONTACT,
     },
-    async (raw) => jsonResult(await crmWrites.createContact(ContactCreateSchema.parse(raw), writeContactPointer)),
+    async (raw) => {
+      const input = ContactCreateSchema.parse(recordInput(raw, "contact", "create"));
+      return jsonResult(await crmWrites.createContact(input, writeContactPointer));
+    },
   );
   server.registerTool(
     "crm_contact_update",
     {
       title: "crm_contact_update",
       description: "Update a CRM contact by id.",
-      inputSchema: ContactUpdateSchema,
+      inputSchema: ContactUpdateSchema.partial().extend(reviewFields),
+      ...UPDATE,
     },
-    async (raw) => jsonResult(await crmWrites.updateContact(ContactUpdateSchema.parse(raw), writeContactPointer)),
+    async (raw) => {
+      const input = ContactUpdateSchema.parse(recordInput(raw, "contact", "update"));
+      return jsonResult(await crmWrites.updateContact(input, writeContactPointer));
+    },
   );
   server.registerTool(
     "crm_contact_find_by_email",
@@ -400,18 +406,26 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
     {
       title: "crm_account_create",
       description: "Create a CRM account.",
-      inputSchema: AccountCreateSchema,
+      inputSchema: AccountCreateSchema.partial().extend(reviewFields),
+      ...CREATE_ACCOUNT,
     },
-    async (raw) => jsonResult(await crmWrites.createAccount(AccountCreateSchema.parse(raw), writeAccountPointer)),
+    async (raw) => {
+      const input = AccountCreateSchema.parse(recordInput(raw, "company", "create"));
+      return jsonResult(await crmWrites.createAccount(input, writeAccountPointer));
+    },
   );
   server.registerTool(
     "crm_account_update",
     {
       title: "crm_account_update",
       description: "Update a CRM account by id.",
-      inputSchema: AccountUpdateSchema,
+      inputSchema: AccountUpdateSchema.partial().extend(reviewFields),
+      ...UPDATE,
     },
-    async (raw) => jsonResult(await crmWrites.updateAccount(AccountUpdateSchema.parse(raw), writeAccountPointer)),
+    async (raw) => {
+      const input = AccountUpdateSchema.parse(recordInput(raw, "company", "update"));
+      return jsonResult(await crmWrites.updateAccount(input, writeAccountPointer));
+    },
   );
 
   // --------- Lists (6 primitives) ---------
@@ -441,6 +455,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_list_create",
       description: "Create a CRM list (Twenty View filtered on the inLists slug).",
       inputSchema: ListCreateSchema,
+      ...LIST_WRITE,
     },
     async (raw) => jsonResult(await crmFacade.list.create(ListCreateSchema.parse(raw))),
   );
@@ -460,6 +475,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_list_member_add",
       description: "Add a contact or account to a CRM list (patches the member's inLists array).",
       inputSchema: ListMembershipSchema,
+      ...LIST_WRITE,
     },
     async (raw) => {
       await crmFacade.list.memberAdd(ListMembershipSchema.parse(raw));
@@ -472,6 +488,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_list_member_remove",
       description: "Remove a contact or account from a CRM list.",
       inputSchema: ListMembershipSchema,
+      ...LIST_WRITE,
     },
     async (raw) => {
       await crmFacade.list.memberRemove(ListMembershipSchema.parse(raw));

@@ -16,6 +16,8 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- All seven CRM writes declare outward effects. Contact and account writes can use a released item revision and reject conflicting fields (0.1.7).
+
 - fix(test): crm-contact-finder asserts the real extension import paths (../components/ui + @cinatra-ai/sdk-ui) (#1)
 - ci: adopt source-leak-gate (#2)
 - ci: adopt source-leak-gate (#3)

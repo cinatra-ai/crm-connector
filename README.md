@@ -1,8 +1,8 @@
 # CRM Connector
 
-Provider-agnostic CRM facade for Cinatra. Exposes 15 `crm_*` MCP tools (contacts, accounts, lists) that route to the registered CRM provider, so agents write CRM-agnostic code regardless of which CRM backend is installed.
+Cinatra’s 15 `crm_*` MCP tools route contact, account and list operations to the chosen CRM provider.
 
-**Purpose.** Agents call the `crm_*` tools without coupling to a specific CRM. Record IDs are opaque and carry their CRM and workspace: pass each one back unchanged. After a change of either, the old IDs are refused.
+**Record IDs.** Pass each opaque ID back unchanged. It becomes invalid if the CRM or workspace changes.
 
 **Install.** Add this connector via the marketplace. A CRM provider extension must also be installed; without one the connector returns a descriptive error on first call. No connector-level configuration is required — CRM credentials are managed by the provider extension.
 
@@ -23,4 +23,4 @@ Provider-agnostic CRM facade for Cinatra. Exposes 15 `crm_*` MCP tools (contacts
 - Provider-agnostic verbs — agents call the same tools for every CRM
 - Cinatra-shaped types — provider shapes collapse to Cinatra's shared `contact` / `account` / `list` types at the facade
 - Durable pointer repair — failed pointer writes are retried with exponential backoff and a stderr fallback
-- Provider-swap ready — the facade indirection allows adding new CRM providers without changing the agent call-sites
+- All seven writes declare outward effects. For contact and account writes, an agent supplies `artifactId` and `representationRevisionId`. The host fills `recordJson` from the released revision and any required row values. Separate write fields are refused.

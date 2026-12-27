@@ -10,66 +10,48 @@ vi.mock("../integration/register-object-types", () => ({
 
 import { registerCrmConnectorPrimitives } from "../mcp/module";
 
-// cinatra#4515: a registration states whether its tool acts outward on a
-// person's behalf. `outward: {}` states that it does, `outward: "none"` that it
-// does not (it only reads, or changes only this instance's own records), and no
-// field states nothing. This test pins what every tool of this connector
-// registers, so a new tool, or a changed statement, shows up here.
-describe("what each CRM tool states about acting outward (cinatra#4515)", () => {
-  function registeredConfigs(): Map<string, Record<string, unknown>> {
-    const configs = new Map<string, Record<string, unknown>>();
-    const server = {
-      registerTool: (name: string, config: Record<string, unknown>) => {
-        configs.set(name, config);
-      },
-    } as unknown as Parameters<typeof registerCrmConnectorPrimitives>[0];
-    registerCrmConnectorPrimitives(server);
-    return configs;
-  }
+type Config = {
+  outward?: unknown;
+  inputSchema: { parse(input: unknown): unknown };
+};
 
-  const UNSTATED = "(nothing stated)";
-  function statement(config: Record<string, unknown>): unknown {
-    return "outward" in config ? config.outward : UNSTATED;
-  }
+const configs = new Map<string, Config>();
+registerCrmConnectorPrimitives({
+  registerTool: (name: string, config: Config) => configs.set(name, config),
+} as never);
 
-  const READ_TOOLS = [
-    "crm_contact_search",
-    "crm_contact_get",
-    "crm_contact_find_by_email",
-    "crm_account_search",
-    "crm_account_get",
-    "crm_list_search",
-    "crm_list_get",
-    "crm_list_members_get",
-  ];
-
-  it("states exactly: none on the eight read tools, nothing on the seven that write", () => {
-    const stated = Object.fromEntries(
-      [...registeredConfigs()].map(([name, config]) => [name, statement(config)]),
-    );
-    expect(stated).toEqual({
+describe("CRM tool registrations", () => {
+  it("states outward for all fifteen tools", () => {
+    const subject = { artifactId: "artifactId", representationRevisionId: "representationRevisionId" };
+    const revisionText = "recordJson";
+    const update = { subject, bind: { revisionText, fromRow: { id: { input: "recordId" } } } };
+    expect(Object.fromEntries([...configs].map(([name, config]) => [name, config.outward]))).toStrictEqual({
       crm_contact_search: "none",
       crm_contact_get: "none",
-      crm_contact_create: UNSTATED,
-      crm_contact_update: UNSTATED,
+      crm_contact_create: { subject, bind: { revisionText, fromRow: { accountId: { input: "accountId" } } } },
+      crm_contact_update: update,
       crm_contact_find_by_email: "none",
       crm_account_search: "none",
       crm_account_get: "none",
-      crm_account_create: UNSTATED,
-      crm_account_update: UNSTATED,
+      crm_account_create: { subject, bind: { revisionText } },
+      crm_account_update: update,
       crm_list_search: "none",
       crm_list_get: "none",
-      crm_list_create: UNSTATED,
+      crm_list_create: {},
       crm_list_members_get: "none",
-      crm_list_member_add: UNSTATED,
-      crm_list_member_remove: UNSTATED,
+      crm_list_member_add: {},
+      crm_list_member_remove: {},
     });
   });
 
-  it("states the exact text \"none\" on the read tools, not another value", () => {
-    const configs = registeredConfigs();
-    for (const name of READ_TOOLS) {
-      expect(configs.get(name)?.outward).toBe("none");
-    }
-  });
+  it.each(["crm_contact_create", "crm_contact_update", "crm_account_create", "crm_account_update"])(
+    "%s accepts the item identifiers before binding and retains the revision text",
+    (tool) => {
+      const schema = configs.get(tool)!.inputSchema;
+      const item = { artifactId: "item", representationRevisionId: "revision" };
+      expect(schema.parse(item)).toStrictEqual(item);
+      const filled = { ...item, recordJson: "{}" };
+      expect(schema.parse(filled)).toStrictEqual(filled);
+    },
+  );
 });
