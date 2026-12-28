@@ -1,6 +1,5 @@
 import type { CrmList } from "./contract";
-import { usableId, type CrmConnection } from "./deps";
-import type { CrmOrigin } from "./integration/pointer-writer-core";
+import { usableId, type CrmConnection, type CrmOrigin } from "./deps";
 
 export function withCopiedInput<Input, Args extends unknown[], Result>(
   method: (input: Input, ...args: Args) => Promise<Result>,
@@ -43,7 +42,7 @@ export function numberFor(origin: CrmOrigin, record: ReturnType<typeof readRecor
   return record.id;
 }
 
-export function copyRecord<T extends { id: string; inLists?: unknown }>(record: T): T {
+function copyRecord<T extends { id: string; inLists?: unknown }>(record: T): T {
   const copy = { ...record };
   if (Array.isArray(copy.inLists)) copy.inLists = [...copy.inLists];
   return copy;

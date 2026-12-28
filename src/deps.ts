@@ -2,33 +2,27 @@
 // @cinatra-ai/crm-connector — host dependency injection singleton.
 //
 // Host dependency injection keeps the crm connector decoupled from
-// host-internal modules (`@/lib/auth-session`, `@/lib/background-jobs`).
+// host-internal modules (`@/lib/auth-session`).
 // Direct `@/` imports anchor the package to the host's src/ tree and prevent
 // the package from running from `extensions/cinatra-ai/crm-connector/`; `@/`
 // resolves to `src/` only inside the host.
 //
 // The fix (cinatra#172 Stage H1 — the P1 ctx-port adoption): the connector's
-// own serverEntry `register(ctx)` adapts the GRANTED `ctx.authSession` and
-// `ctx.jobs` host ports into this slot at activation. Runtime callers resolve
-// the injected impls via `getCrmDeps()` on every call:
+// own serverEntry `register(ctx)` adapts the GRANTED `ctx.authSession` host
+// port into this slot at activation. Runtime callers resolve the injected impls via `getCrmDeps()` on every call:
 //
 //   - `getActor()` — the actor summary across cookie / MCP / worker / A2A
 //     contexts (`ctx.authSession.getActor()`). The find-contact server action
 //     null-checks it as its auth gate (an unauthenticated caller gets the
 //     action's typed `{ status: "error" }` envelope, never a Twenty call).
-//   - `enqueueJob(jobName, payload, opts)` — durable background-job enqueue
-//     (`ctx.jobs.enqueue`); the host's static dispatcher (`BACKGROUND_JOB_NAMES`
-//     worker switch) owns the name — an unrecognised name is rejected at
-//     DISPATCH time, so the literal must stay in lockstep with the host.
 //
-// Test compatibility: tests that exercise the action / pointer-repair paths
-// call `registerCrmConnector(stubDeps)` in setup and
+// Test compatibility: tests that exercise the action call
+// `registerCrmConnector(stubDeps)` in setup and
 // `_resetCrmDepsForTests()` between describe blocks.
 // ---------------------------------------------------------------------------
 
 import type { CrmConnector } from "./contract";
 import { errorKind } from "./error-kind";
-import { namesWorkspace, type CrmOrigin } from "./integration/pointer-writer-core";
 
 /** The actor summary the host `authSession` port resolves (structural copy of
  *  the SDK `HostAuthSessionPort.getActor()` result — inlined so this module
@@ -42,26 +36,22 @@ export type CrmActorSummary = {
 
 /**
  * The narrow surface of the host that the crm connector needs at runtime:
- * actor resolution (the auth gate), background-job enqueue (pointer repair)
- * and the chosen CRM provider (the facade).
+ * actor resolution (the auth gate) and the chosen CRM provider (the facade).
  */
 export interface CrmConnectorDeps {
   /** Resolve the current actor across cookie / MCP / worker / A2A contexts.
    *  Non-throwing: resolves `null` when no trusted context carries an actor. */
   getActor: () => Promise<CrmActorSummary>;
 
-  /** Enqueue a durable background job on the host queue. `jobName` must be a
-   *  host-recognised name (see CRM_POINTER_REPAIR_JOB in mcp/module.ts). */
-  enqueueJob: (
-    jobName: string,
-    payload: Record<string, unknown>,
-    opts?: Record<string, unknown>,
-  ) => Promise<{ id: string }>;
-
   // Keep the slot key so activation replaces older bindings. When id semantics
   // change, rename this member so older callers cannot use the new binding.
   connectChosenCrm: (members?: readonly CrmProviderMember[]) => Promise<CrmConnection>;
 }
+
+/** The CRM a record belongs to: the provider the host had chosen when the record
+ *  was read or written, and that provider's own id of the workspace (null when
+ *  the provider does not name one). Both are opaque values here. */
+export type CrmOrigin = { providerId: string; workspaceId: string | null };
 
 export type CrmConnection = { crm: CrmConnector; origin: CrmOrigin };
 
@@ -69,9 +59,8 @@ export type CrmConnection = { crm: CrmConnector; origin: CrmOrigin };
 // activation-time registration (the connector's serverEntry `register(ctx)`,
 // loaded in the instrumentation compilation) and the runtime callers — which
 // live in SEPARATELY-COMPILED Next.js bundles that never import the registrar
-// (the find-contact "use server" action, the MCP handler bundle, the BullMQ
-// worker bundle) — resolve the SAME slot. A module-local binding would leave
-// those bundles' instance unregistered → getCrmDeps() would throw. (Same
+// (the find-contact "use server" action, the MCP handler bundle) — resolve the
+// SAME slot. A module-local binding would leave those bundles' instance unregistered → getCrmDeps() would throw. (Same
 // cross-compilation reason as the gmail/anthropic/wordpress-mcp deps slots.)
 const CRM_DEPS_KEY = Symbol.for("@cinatra-ai/crm-connector:host-deps/v1");
 type DepsHolder = { [k: symbol]: CrmConnectorDeps | null | undefined };
@@ -254,7 +243,7 @@ export async function connectChosenCrm(
     throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, "its member describeWorkspace is not a function"));
   }
   if (!usableId(workspaceId)) {
-    const reason = namesWorkspace(workspaceId) ? "the workspace id cannot be encoded" : "its answer names none";
+    const reason = typeof workspaceId === "string" && workspaceId.trim() ? "the workspace id cannot be encoded" : "its answer names none";
     throw new Error(CRM_PROVIDER_ERRORS.workspaceUnknown(providerId, reason));
   }
   return { crm, origin: { providerId, workspaceId } };

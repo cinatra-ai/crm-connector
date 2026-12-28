@@ -6,13 +6,13 @@ Provider-agnostic CRM facade for Cinatra. Exposes 15 `crm_*` MCP tools (contacts
 
 **Install.** Add this connector via the marketplace. A CRM provider extension must also be installed; without one the connector returns a descriptive error on first call. No connector-level configuration is required — CRM credentials are managed by the provider extension.
 
-**Usage.** The 15 `crm_*` tools include `crm_contact_search { query }`, `crm_contact_create { name, email?, title?, accountId? }`, `crm_account_search { query }`, and `crm_list_search { query, objectType? }`. Create and update calls write the provider record and a `cinatra.objects` pointer row, which records the CRM that accepted it: the provider's package name and, when the provider implements `describeWorkspace`, its workspace id. If that member cannot answer, nothing is written. A background job retries a failed row for the same CRM (up to 5 attempts).
+**Usage.** The 15 `crm_*` tools include `crm_contact_search { query }`, `crm_contact_create { name, email?, title?, accountId? }`, `crm_account_search { query }`, and `crm_list_search { query, objectType? }`. Create and update calls write to the CRM only; the connector saves no entry in Cinatra. An agent that keeps one takes the CRM, the workspace and the record from the returned ID (`crm:provider:workspace:record`, each part percent-encoded). The workspace is empty when the provider has no `describeWorkspace`. If that member cannot answer, nothing is written.
 
 **API contract.** Contacts: `id, name, email, title, accountId`. Accounts: `id, name, domainName`. Lists: `id, slug, name, objectType` (`contact` | `account`). Shapes live in `@cinatra-ai/sdk-extensions`.
 
 **Development.** Run `pnpm install && pnpm test`. Run `node extension-kind-gate.mjs` to validate before a pull request. Source is in `src/`; server entry is `src/register.ts`.
 
-**Troubleshooting.** "No CRM provider is installed" — install one; "none is chosen" — choose one; "host is too old" — update it. Pointer-repair failures log to stderr as `[POINTER_REPAIR_FALLBACK]` JSON for manual replay.
+**Troubleshooting.** "No CRM provider is installed" — install one; "none is chosen" — choose one; "host is too old" — update it.
 
 ## Works with
 
@@ -22,5 +22,4 @@ Provider-agnostic CRM facade for Cinatra. Exposes 15 `crm_*` MCP tools (contacts
 
 - Provider-agnostic verbs — agents call the same tools for every CRM
 - Cinatra-shaped types — provider shapes collapse to Cinatra's shared `contact` / `account` / `list` types at the facade
-- Durable pointer repair — failed pointer writes are retried with exponential backoff and a stderr fallback
 - Reviewed writes — for an item, a contact or account write takes every value from the released version

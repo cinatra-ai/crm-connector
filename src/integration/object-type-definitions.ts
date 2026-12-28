@@ -27,8 +27,8 @@ const accountObjectType: ObjectTypeDefinition = {
     // D8: pointer rows carry the Twenty id in `external_id` and that is
     // the only stable identity post-cutover. Name is a last-resort fallback
     // for the rare case a row reaches the substrate without external_id
-    // (shouldn't happen via the crm_account_* handlers — the pointer write
-    // always sets external_id from the Twenty record's id).
+    // (shouldn't happen: a save without external_id is refused by the
+    // required fields below).
     const externalId =
       typeof d.external_id === "string" && d.external_id.trim() ? d.external_id.trim() : null;
     if (externalId) return externalId;

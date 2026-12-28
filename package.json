@@ -65,7 +65,6 @@
     "serverEntry": "./register",
     "requestedHostPorts": [
       "authSession",
-      "jobs",
       "capabilities"
     ],
     "sdkAbiRange": "^2",
