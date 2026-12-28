@@ -898,3 +898,33 @@ describe("record ids through the registered tools", () => {
     }
   });
 });
+
+describe("the ids of a record in other systems", () => {
+  const ids = { "a-source": "x-1", "another-source": null };
+
+  it.each([
+    ["crm_contact_create", "createContact", { name: "Ada", externalIds: ids }],
+    ["crm_account_create", "createAccount", { name: "Example Ltd", externalIds: ids }],
+  ])("%s hands the map to the provider and answers with the provider's map", async (tool, method, input) => {
+    const one = provider({ [method]: vi.fn(async () => ({ id: "7", name: "Ada", externalIds: { "a-source": "x-1" } })) });
+    activate(one);
+    const { structuredContent } = await callTool(tool, input);
+    expect(one[method]).toHaveBeenCalledWith(expect.objectContaining({ externalIds: ids }));
+    expect(structuredContent).toMatchObject({ externalIds: { "a-source": "x-1" } });
+  });
+
+  it.each([
+    ["crm_contact_update", "updateContact"],
+    ["crm_account_update", "updateAccount"],
+  ])("%s hands the map to the provider", async (tool, method) => {
+    const one = provider();
+    activate(one);
+    await callTool(tool, { id: SEVEN, patch: { externalIds: ids } });
+    expect(one[method]).toHaveBeenCalledWith(expect.objectContaining({ patch: { externalIds: ids } }));
+  });
+
+  it("does not take the identity of a stored contact from them", () => {
+    const contact = CRM_OBJECT_TYPE_DEFINITIONS.find((entry) => entry.type === "@cinatra-ai/entity-contacts:contact")!;
+    expect(contact.identityKey?.({ name: "Ada", externalIds: { apolloPersonId: "x-1" } })).toBeNull();
+  });
+});
