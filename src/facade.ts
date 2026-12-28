@@ -38,7 +38,7 @@ const ASCII_HOST = /^(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$/;
 
 /**
  * A web address as companies are compared by it: the ASCII form of its host name as the platform converts it, without
- * scheme, "www.", port, path, query and fragment. Two addresses with the same result are the same DNS name.
+ * scheme, "www.", port, path, query and fragment. Two addresses with the same result name the same host.
  * Empty when it is no web address; the caller then refuses.
  */
 function companyHost(address: string | null | undefined): string {
