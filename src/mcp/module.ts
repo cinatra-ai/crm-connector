@@ -4,7 +4,7 @@ import "server-only";
 // `crm_*` primitives with the cinatra MCP server. The facade resolves the
 // provider, and the actual provider impls are supplied by provider extensions.
 
-import { crmFacade } from "../facade";
+import { createContactOfCompany, crmFacade } from "../facade";
 import { registerCrmObjectTypes } from "../integration/register-object-types";
 
 import type { ExtensionMcpToolServer } from "@cinatra-ai/sdk-extensions";
@@ -129,7 +129,11 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       inputSchema: writeSchema(ContactCreateSchema),
       ...RECORD_WRITE,
     },
-    async (raw) => jsonResult(await crmFacade.contact.create(ContactCreateSchema.parse(recordInput(raw, "contact", "create")))),
+    async (raw) => {
+      const { input, company } = recordInput(raw, "contact", "create");
+      const fields = ContactCreateSchema.parse(input);
+      return jsonResult(await (company ? createContactOfCompany(fields, company) : crmFacade.contact.create(fields)));
+    },
   );
   server.registerTool(
     "crm_contact_update",
@@ -139,7 +143,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       inputSchema: writeSchema(ContactUpdateSchema),
       ...RECORD_WRITE,
     },
-    async (raw) => jsonResult(await crmFacade.contact.update(ContactUpdateSchema.parse(recordInput(raw, "contact", "update")))),
+    async (raw) => jsonResult(await crmFacade.contact.update(ContactUpdateSchema.parse(recordInput(raw, "contact", "update").input))),
   );
   server.registerTool(
     "crm_contact_find_by_email",
@@ -181,7 +185,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       inputSchema: writeSchema(AccountCreateSchema),
       ...RECORD_WRITE,
     },
-    async (raw) => jsonResult(await crmFacade.account.create(AccountCreateSchema.parse(recordInput(raw, "company", "create")))),
+    async (raw) => jsonResult(await crmFacade.account.create(AccountCreateSchema.parse(recordInput(raw, "company", "create").input))),
   );
   server.registerTool(
     "crm_account_update",
@@ -191,7 +195,7 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       inputSchema: writeSchema(AccountUpdateSchema),
       ...RECORD_WRITE,
     },
-    async (raw) => jsonResult(await crmFacade.account.update(AccountUpdateSchema.parse(recordInput(raw, "company", "update")))),
+    async (raw) => jsonResult(await crmFacade.account.update(AccountUpdateSchema.parse(recordInput(raw, "company", "update").input))),
   );
 
   // --------- Lists (6 primitives) ---------

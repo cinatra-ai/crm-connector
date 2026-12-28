@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { CrmContact, CrmAccount, CrmList, CrmListMembership } from "./contract";
-import { connectBoundCrm } from "./deps";
+import { connectBoundCrm, usableId } from "./deps";
 import { numberFor, readRecordId, recordId, searchLists, withCopiedInput, wrapRecord } from "./record-id";
 
 async function connection(...ids: string[]) {
@@ -30,6 +30,55 @@ async function connectionForContact<T extends { accountId?: string | null }>(
   if (account) fields.accountId = numberFor(call.origin, account);
   return { ...call, fields };
 }
+
+/**
+ * A web address as companies are compared by it: the host alone, in lower case, without scheme, "www.", port, path,
+ * query and fragment. The search steps of the agents use the same words. Empty when the text holds no host.
+ */
+function companyHost(address: string | null | undefined): string {
+  const text = (address ?? "").trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+  try {
+    return new URL(`https://${text}`).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+const companyName = (name: string | null | undefined) => (name ?? "").trim().toLowerCase();
+
+/** The most companies one lookup reads. A longer answer may hide a second match, so it is refused. */
+const COMPANY_LOOKUP_LIMIT = 200;
+
+/**
+ * The ID of the ONE company in the CRM with this name (letter case ignored) and this web address (`companyHost`).
+ * It is a resolution, never a choice: without exactly one such company it throws, and the caller has written nothing.
+ */
+async function theCompany(crm: Awaited<ReturnType<typeof connectBoundCrm>>["crm"], company: { name: string; domainName: string }) {
+  const refuse = (reason: string): never => {
+    throw new Error(`The company "${company.name}" (${company.domainName}) of this contact ${reason}, so nothing was written.`);
+  };
+  const host = companyHost(company.domainName) || refuse("has no valid web address");
+  let found: CrmAccount[];
+  try {
+    found = await crm.searchAccounts({ query: company.name.trim(), limit: COMPANY_LOOKUP_LIMIT });
+  } catch (err) {
+    return refuse(`could not be looked up in the CRM (${err instanceof Error ? err.message : String(err)})`);
+  }
+  if (found.length >= COMPANY_LOOKUP_LIMIT) refuse("has a name that too many companies in the CRM share");
+  const same = found.filter((one) => companyName(one.name) === companyName(company.name) && companyHost(one.domainName) === host);
+  if (same.length === 0) refuse("is not in the CRM");
+  if (same.length > 1) refuse(`is in the CRM ${same.length} times`);
+  const { id } = same[0]!;
+  return usableId(id) ? id : refuse("has no usable ID in the CRM");
+}
+
+/** Creates a contact whose company is named but not known by its CRM ID. The ID found serves this write only. */
+export const createContactOfCompany = withCopiedInput(
+  async (input: ContactFields, company: { name: string; domainName: string }) => {
+    const { crm, origin } = await connection();
+    const accountId = await theCompany(crm, company);
+    return wrapRecord(origin, await crm.createContact({ ...withoutId(input), accountId }));
+  },
+);
 
 async function membership(method: "addListMember" | "removeListMember", input: CrmListMembership) {
   const { crm, numbers: [listId, objectId] } = await connection(input.listId, input.objectId);
