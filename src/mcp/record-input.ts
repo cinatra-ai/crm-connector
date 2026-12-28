@@ -76,6 +76,10 @@ function readRecord(json: string, kind: Kind) {
 export function recordInput(raw: unknown, kind: Kind, action: "create" | "update") {
   const input = argumentsSchema.parse(raw);
   if (input.recordJson === undefined) {
+    // A call that names an item is never read as a direct call: the host did not fill in the item's text.
+    if (input.artifactId !== undefined || input.representationRevisionId !== undefined) {
+      refuse("The call names an item but holds no text (recordJson) of it");
+    }
     const required = action === "update" ? ["id", "patch"] : ["name"];
     const missing = required.filter((key) => input[key] == null || input[key] === "");
     if (missing.length) refuse(`Missing ${missing.join(", ")}`);

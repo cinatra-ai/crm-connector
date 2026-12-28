@@ -183,9 +183,14 @@ describe("released CRM records", () => {
   });
 
   const rejected: [string, object, RegExp][] = [
-    ["crm_account_create", item, /name/],
-    ["crm_contact_create", item, /name/],
-    ["crm_account_update", item, /id.*patch/],
+    ["crm_account_create", {}, /name/],
+    ["crm_contact_create", {}, /name/],
+    ["crm_account_update", {}, /id.*patch/],
+    ["crm_account_create", item, /no text \(recordJson\)/],
+    ["crm_account_create", { ...item, name: "A" }, /no text \(recordJson\)/],
+    ["crm_contact_create", { artifactId: "item", name: "A" }, /no text \(recordJson\)/],
+    ["crm_account_update", { representationRevisionId: "revision", id: SEVEN, patch: { name: "A" } }, /no text \(recordJson\)/],
+    ["crm_contact_update", { ...item, id: SEVEN, patch: { name: "A" } }, /no text \(recordJson\)/],
     ["crm_contact_update", { id: SEVEN }, /patch/],
     ["crm_contact_update", { patch: {} }, /id/],
     ["crm_account_update", { recordJson: company({ name: "A" }) }, /no CRM ID .* company to update/],
