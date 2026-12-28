@@ -64,7 +64,8 @@ function companyHost(address: string | null | undefined): string {
 const COMPANY_LOOKUP_LIMIT = 200;
 
 /**
- * The connected CRM and the ID of the ONE company in it with this web address (`companyHost`), which must have exactly this name.
+ * The connected CRM and the ID of the ONE company in it with this web address (`companyHost`), which must have this name.
+ * White space at the ends of a name does not count, as in every text the connector reads from an item.
  * It is a resolution, never a choice: names are not made alike, and any doubt is refused, before anything is written.
  * It sees the companies the CRM returns for the name; another one that the CRM's own search leaves out is not seen.
  */

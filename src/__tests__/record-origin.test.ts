@@ -318,9 +318,9 @@ describe("a new contact whose company is named without its CRM ID", () => {
     expectNoWrite(crm);
   });
 
-  // Names are compared as they are written, so no rule about letters can make two companies one.
+  // Between their ends names are compared as they are written, so no rule about letters can make two companies one.
   it.each([
-    ["I", "ı"], ["Example", "EXAMPLE"], ["Straße", "Strasse"], ["Café", "Cafe\u0301"], ["ος", "οσ"], ["Example Labs", "Example  Labs"],
+    ["I", "ı"], ["Example", "EXAMPLE"], ["Straße", "Strasse"], ["Café", "Cafe\u0301"], ["ος", "οσ"], ["Example Labs", "Example  Labs"], ["Example Labs", "Example\tLabs"],
     ["Example", "Exam\u00adple"], ["Müller", "Muller"], ["Example", "Example Labs"],
   ])("the names %s and %s are two names, and two companies at one web address are refused", async (a, b) => {
     for (const [reviewed, held] of [[a, b], [b, a]]) {
@@ -334,6 +334,17 @@ describe("a new contact whose company is named without its CRM ID", () => {
       expectNoWrite(both);
     }
   });
+  // White space at the ends is no part of a name, in the item and in the CRM. The CRM is asked for the bare name.
+  it.each([
+    ["Example", "Example\t"], ["Example\n", "Example"], ["\tExample ", " \r\nExample\u00a0"],
+  ])("the names %j and %j are one name", async (reviewed, held) => {
+    const crm = holding({ id: "8", name: held, domainName: "example.org" });
+    activate(crm);
+    await call(reviewed, "example.org");
+    expect(crm.searchAccounts.mock.calls).toStrictEqual([[{ query: "Example", limit: 200 }]]);
+    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada", accountId: "8" }]]);
+  });
+
   const one = { id: "8", name: "Example", domainName: "example.org" };
   it.each<[string, string, string, object[], RegExp]>([
     ["no company is found", "Example", "example.org", [], /is not in the CRM/],
