@@ -49,3 +49,4 @@ project's merged pull request and release-tag history.
 - The connector declares the start of the names of its tools, `crm_`, as `cinatra.mcpPrimitivePrefixes` in its manifest, so the manifest says which connector provides the `crm_*` facade tools; no behaviour changes (0.1.5)
 - The connector no longer copies full CRM records into the knowledge graph: the `crm-sync-bootstrap` capability and the CRM-to-graph sync adapter (`registerCrmObjectSyncAdapters`, `twentyToGraphitiAdapter`) are removed, and `createCrmModule()` registers only the CRM object types. The CRM is the source of truth; pointer rows keep only what a write set (0.1.6)
 - When a pointer write fails, the connector queues the repair job as `crm-pointer-repair`. This requires a host that recognises the new name.
+- The connector no longer registers `crm-list-reader`. List search remains available through `crmFacade.list.search`.

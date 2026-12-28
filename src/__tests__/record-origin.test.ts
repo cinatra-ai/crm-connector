@@ -90,7 +90,7 @@ function activate(one: unknown = provider(), two: unknown = provider(), provider
   } as unknown as ExtensionHostContext);
   return {
     writer: registry.get("crm-pointer-writer")![0]!.impl as { writePointer(payload: unknown): Promise<void> },
-    reader: registry.get("crm-list-reader")![0]!.impl as { searchLists(input: { query: string }): Promise<unknown> },
+    registry,
   };
 }
 
@@ -233,6 +233,24 @@ describe("a written contact or company records its CRM", () => {
     expect(saveObject.mock.calls[0]![0].rawData.external_workspace).toBe("ws-own");
   });
 
+  it("facade list search returns scoped ids without registering crm-list-reader", async () => {
+    const searchLists = vi.fn(async () => [{ id: "v1", name: "Contacts A", objectType: "contact" }]);
+    const { registry } = activate(provider({ searchLists }));
+    expect(registry.has("crm-list-reader")).toBe(false);
+    const input = { query: "", objectType: "contact" } as const;
+    expect(await crmFacade.list.search(input)).toEqual([
+      { id: "crm:%40example%2Fcrm-provider-one:ws-1:v1", name: "Contacts A", objectType: "contact" },
+    ]);
+    expect(searchLists).toHaveBeenCalledWith(input);
+  });
+
+  // red-first-pin: facade list search reports a missing CRM provider
+  it("facade list search reports a missing CRM provider", async () => {
+    resolveChosenProvider.mockReturnValue({ kind: "none" });
+    activate();
+    await expect(crmFacade.list.search({ query: "" })).rejects.toThrow(/no CRM provider is installed/);
+  });
+
   it("leaves the public facade as it was: the record alone, with an instance argument", async () => {
     activate();
     expect(await crmFacade.contact.create({ name: "Ada" }, "instance-1")).toEqual({ id: SEVEN, name: "Ada" });
@@ -336,13 +354,14 @@ describe("a slot shared with another version of this package", () => {
     }
   });
 
-  it("refuses a retained list reader with the older binding", async () => {
+  // red-first-pin: facade list search refuses the older binding
+  it("facade list search refuses the older binding", async () => {
     const current = provider();
-    const { reader } = activate(current);
+    activate(current);
     const previous = provider();
     holder[slot] = oldBinding(previous);
 
-    await expect(reader.searchLists({ query: "" })).rejects.toThrow(CRM_PROVIDER_ERRORS.boundByOlderVersion);
+    await expect(crmFacade.list.search({ query: "" })).rejects.toThrow(CRM_PROVIDER_ERRORS.boundByOlderVersion);
     expect(resolveChosenProvider).not.toHaveBeenCalled();
     for (const crm of [previous, current]) {
       for (const member of Object.values(crm)) expect(member).not.toHaveBeenCalled();
@@ -420,8 +439,6 @@ describe("record ids through the registered tools", () => {
       fields: ["list", "account"], result: undefined, answer: { ok: true } },
   ];
 
-  type Reader = ReturnType<typeof activate>["reader"];
-
   const search = () => ({ query: "Test", limit: 2 });
   const listSearch = () => ({ query: "Group", objectType: "contact" });
   const contactFields = (v: typeof bare) => ({ name: "Test", accountId: v.account, inLists: ["group"] });
@@ -432,7 +449,7 @@ describe("record ids through the registered tools", () => {
   // red-first-pin: contact.get keeps its input
   // red-first-pin: account.get keeps its input
   // red-first-pin: list.get keeps its input
-  const calls: [string, Method | "reader", string, (v: typeof bare) => Record<string, unknown>, unknown][] = [
+  const calls: [string, Method, string, (v: typeof bare) => Record<string, unknown>, unknown][] = [
     ["contact.search", contacts.search, "searchContacts", search, []],
     ["contact.get", contacts.get, "getContact", v => ({ id: v.contact }), contact],
     ["contact.create", contacts.create, "createContact", contactFields, contact],
@@ -448,7 +465,6 @@ describe("record ids through the registered tools", () => {
     ["list.membersGet", lists.membersGet, "getListMembers", v => ({ listId: v.list, limit: 2 }), members],
     ["list.memberAdd", lists.memberAdd, "addListMember", membership, undefined],
     ["list.memberRemove", lists.memberRemove, "removeListMember", membership, undefined],
-    ["crm-list-reader.searchLists", "reader", "searchLists", listSearch, []],
   ];
 
   function change(input: Record<string, unknown>) {
@@ -474,11 +490,9 @@ describe("record ids through the registered tools", () => {
       let answer!: (value: { workspaceId: string }) => void;
       const describeWorkspace = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
       const operation = vi.fn(async () => result);
-      const { reader } = activate(provider({ describeWorkspace, [method]: operation }));
+      activate(provider({ describeWorkspace, [method]: operation }));
       const input = fields(original);
-      const pending = call === "reader"
-        ? reader.searchLists(input as { query: string })
-        : call(input as never, "instance");
+      const pending = call(input as never, "instance");
       await vi.waitFor(() => expect(describeWorkspace).toHaveBeenCalledOnce());
       change(input);
       answer({ workspaceId: "ws-1" });
@@ -527,33 +541,34 @@ describe("record ids through the registered tools", () => {
   const entrances = [
     ...cases.map(({ tool, input }) => ({
       name: tool,
-      check: async (_reader: Reader, message: string) => {
+      check: async (message: string) => {
         await expect(callTool(tool, input(original))).rejects.toThrow(new Error(message));
       },
     })),
     {
       name: "contact finder",
-      check: async (_reader: Reader, message: string) => {
+      check: async (message: string) => {
         const data = new FormData();
         data.set("email", email);
         expect(await findContactByEmailAction(data)).toEqual({ status: "error", message });
       },
     },
     {
-      name: "crm-list-reader",
-      check: async (reader: Reader, message: string) => {
-        await expect(reader.searchLists({ query: "" })).rejects.toThrow(new Error(message));
+      name: "facade list search",
+      check: async (message: string) => {
+        await expect(crmFacade.list.search({ query: "" })).rejects.toThrow(new Error(message));
       },
     },
   ];
 
   for (const { name, check } of entrances) {
+    // red-first-pin: refuses provider id
     it.each([" ", "\t", "p-\ud800", 7])(`${name} refuses provider id %j before touching the provider`, async (providerId) => {
       const crm = provider();
       resolveChosenProvider.mockReturnValue({ kind: "chosen", providerId });
       const get = vi.fn(() => undefined);
-      const { reader } = activate(new Proxy(crm, { get }), undefined, providerId as string);
-      await check(reader, CRM_PROVIDER_ERRORS.unusableProviderId);
+      activate(new Proxy(crm, { get }), undefined, providerId as string);
+      await check(CRM_PROVIDER_ERRORS.unusableProviderId);
       expect(get).not.toHaveBeenCalled();
       for (const member of Object.values(crm)) expect(member).not.toHaveBeenCalled();
       expect(saveObject).not.toHaveBeenCalled();
@@ -563,9 +578,9 @@ describe("record ids through the registered tools", () => {
     // red-first-pin: stops at describeWorkspace
     it.each([" ", 7, null, "ws-\ud800"])(`${name} stops at describeWorkspace for workspace id %j`, async (workspaceId) => {
       const crm = provider({ describeWorkspace: vi.fn(async () => ({ workspaceId })) });
-      const { reader } = activate(crm);
+      activate(crm);
       const reason = workspaceId === "ws-\ud800" ? "the workspace id cannot be encoded" : "its answer names none";
-      await check(reader, CRM_PROVIDER_ERRORS.workspaceUnknown(ONE, reason));
+      await check(CRM_PROVIDER_ERRORS.workspaceUnknown(ONE, reason));
       expect(crm.describeWorkspace).toHaveBeenCalledOnce();
       for (const member of CRM_FACADE_MEMBERS) expect(crm[member]).not.toHaveBeenCalled();
       expect(saveObject).not.toHaveBeenCalled();
@@ -600,18 +615,17 @@ describe("record ids through the registered tools", () => {
       searchAccounts: vi.fn(async () => []),
       searchLists: vi.fn(async () => []),
     });
-    const { reader } = activate(crm);
+    activate(crm);
     const input = { query: "Test", limit: 2, email, id: "7", objectType: "contact" } as const;
     await crmFacade.contact.search(input);
     await crmFacade.account.search(input);
     await crmFacade.contact.findByEmail(input);
     await crmFacade.list.search(input);
-    await reader.searchLists(input);
     expect(crm.searchContacts).toHaveBeenCalledWith({ query: "Test", limit: 2 });
     expect(crm.searchAccounts).toHaveBeenCalledWith({ query: "Test", limit: 2 });
     expect(crm.findContactByEmail).toHaveBeenCalledWith({ email });
     const query = { query: "Test", objectType: "contact" };
-    expect(crm.searchLists.mock.calls).toStrictEqual([[query], [query]]);
+    expect(crm.searchLists.mock.calls).toStrictEqual([[query]]);
   });
 
   it("the facade passes only declared list membership fields", async () => {
