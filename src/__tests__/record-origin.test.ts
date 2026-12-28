@@ -325,7 +325,9 @@ describe("a new contact whose company is named without its CRM ID", () => {
     ["neither has a valid web address", "Example", "http://", [{ ...one, domainName: "http://" }], /has no valid web address/],
     ["both web addresses are broken", "Example", "http:/one.org", [{ ...one, domainName: "http:/two.org" }], /has no valid web address/],
     // Neither a placeholder nor an IP address names a company, in whatever form it is written.
-    ...["n/a", "n.a", "unknown", "-", "123", "1.2", "0x7f.1", "1.0x7f", "https://1.2/x", "[2001:db8::1]", "１２３", "a%2eb", "ada@example.org", "exa mple.org", "example..org", ".org", "www.org", "https://https://example.org",
+    ...["n/a", "n.a", "unknown", "-", "123", "1.2", "0x7f.1", "1.0x7f", "https://1.2/x", "[2001:db8::1]", "１２３", "a%2eb", "ada@example.org", "exa mple.org",
+      // An email address may have a host-like start and one of these signs before its "@".
+      "ada.example?x@example.com", "ada.example#x@example.com", "ada.example/x@example.com", " www.ada.example?@example.com ", "example..org", ".org", "www.org", "https://https://example.org",
       ...BAD_HOSTS]
       .map((text): [string, string, string, object[], RegExp] => [`both hold ${text}`, "Example", text, [{ ...one, domainName: text }], /has no valid web address/]),
     ["two companies are the same", "Example", "example.org", [one, { ...one, id: "9" }], /several companies in the CRM share/],
@@ -338,6 +340,26 @@ describe("a new contact whose company is named without its CRM ID", () => {
     expect(failure).toMatch(why);
     expect(failure).toMatch(/^The company of this contact [A-Za-z ]+, so nothing was written\.$/);
     expect(crm.createContact).not.toHaveBeenCalled();
+  });
+
+  it("a web address with a scheme may hold an @ behind its host", async () => {
+    const crm = holding({ id: "8", name: "Example", domainName: "https://example.org/@example" });
+    activate(crm);
+    await call("Example", "example.org");
+    expect(crm.createContact).toHaveBeenCalledTimes(1);
+  });
+
+  // A provider's value may throw when it is read. Its own words go nowhere, as those of a failed search.
+  it.each(["id", "name", "domainName"])("a company of the CRM whose %s cannot be read is refused in fixed words", async (field) => {
+    const broken = () => { throw new Error("made-up"); };
+    for (const value of [{ get: broken }, { value: { trim: broken, toString: broken, [Symbol.toPrimitive]: broken } }]) {
+      const crm = holding(Object.defineProperty({ id: "8", name: "Example", domainName: "example.org" }, field, { ...value, enumerable: true }));
+      activate(crm);
+      const failure = await call("Example", "example.org").then(() => "written", (err: Error) => inspect(err));
+      expect(failure).not.toContain("made-up");
+      expect(failure.split("\n")[0]).toMatch(/^Error: The company of this contact [A-Za-z ]+, so nothing was written\.$/);
+      expect(crm.createContact).not.toHaveBeenCalled();
+    }
   });
 
   // An address may stand in the name too. It is put together here, so that no address with a password is in the file.

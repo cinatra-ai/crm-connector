@@ -39,10 +39,12 @@ const ASCII_HOST = /^(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$/;
 /**
  * A web address as companies are compared by it: the ASCII form of its host name as the platform converts it, without
  * scheme, "www.", port, path, query and fragment. Two addresses with the same result name the same host.
- * Empty when it is no web address; the caller then refuses.
+ * Empty when it is no web address; the caller then refuses. Without a scheme, a text with an "@" may be an email
+ * address ("ada.example?x@example.com" is one), so it is no web address.
  */
 function companyHost(address: string | null | undefined): string {
-  const [, written = ""] = /^(?:[a-z][a-z0-9+.-]*:\/\/)?([^/?#:]*)(?::\d*)?(?:[/?#]|$)/i.exec((address ?? "").trim()) ?? [];
+  const [, scheme, written = ""] = /^([a-z][a-z0-9+.-]*:\/\/)?([^/?#:]*)(?::\d*)?(?:[/?#]|$)/i.exec((address ?? "").trim()) ?? [];
+  if (!scheme && address?.includes("@")) return "";
   // Of the ASCII signs, a host name has letters, digits, dots and hyphens only.
   if (/[^A-Za-z0-9.\-\u{80}-\u{10ffff}]/u.test(written)) return "";
   const host = domainToASCII(written).replace(/^www\./, "");
@@ -63,19 +65,21 @@ async function theCompany(crm: Awaited<ReturnType<typeof connectBoundCrm>>["crm"
     throw new Error(`The company of this contact ${reason}, so nothing was written.`);
   };
   const host = companyHost(company.domainName) || refuse("has no valid web address");
-  let found: CrmAccount[];
+  let found: { id: string; name: string | undefined; host: string }[];
   try {
-    found = await crm.searchAccounts({ query: company.name.trim(), limit: COMPANY_LOOKUP_LIMIT });
+    const answer = await crm.searchAccounts({ query: company.name.trim(), limit: COMPANY_LOOKUP_LIMIT });
+    // Every value of the provider is read here, once.
+    found = Array.from(answer, ({ id, name, domainName }) => ({ id, name: name?.trim(), host: companyHost(domainName) }));
   } catch {
     // The provider's own text may hold connection details or another record's data, so it goes nowhere.
     return refuse("could not be looked up in the CRM");
   }
   if (found.length >= COMPANY_LOOKUP_LIMIT) refuse("has a name that too many companies in the CRM share");
-  const same = found.filter((one) => companyHost(one.domainName) === host);
+  const same = found.filter((one) => one.host === host);
   if (same.length === 0) refuse("is not in the CRM");
   if (same.length > 1) refuse("has a web address that several companies in the CRM share");
-  if (same[0]!.name?.trim() !== company.name.trim()) refuse("has another name in the CRM");
-  const { id } = same[0]!;
+  const { id, name } = same[0]!;
+  if (name !== company.name.trim()) refuse("has another name in the CRM");
   return usableId(id) ? id : refuse("has no usable ID in the CRM");
 }
 
