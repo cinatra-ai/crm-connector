@@ -195,7 +195,7 @@ describe("released CRM records", () => {
     ["crm_contact_create", { recordJson: contact({ fullName: "A", crmId: SEVEN }) }, /already in the CRM/],
     ["crm_account_create", { recordJson: company({ name: "A", crmId: 7 }) }, /crmId is not text/],
     ["crm_contact_create", { recordJson: contact({ fullName: "A", companyName: "Example" }) }, /"Example" without its CRM ID .* without its web address/],
-    ["crm_contact_create", { recordJson: contact({ fullName: "A", companyDomain: "example.org" }) }, /"example.org" without its CRM ID .* without its name/],
+    ["crm_contact_create", { recordJson: contact({ fullName: "A", companyDomain: "example.org" }) }, /^The item names a company without its CRM ID \(companyCrmId\) and without its name \(companyName\), so nothing was written\.$/],
     ["crm_contact_create", { recordJson: contact({ fullName: "A", companyCrmId: 7 }) }, /companyCrmId is not text/],
     ["crm_contact_create", { recordJson: "" }, /recordJson/],
     ["crm_contact_create", { recordJson: "null" }, /recordJson/],
@@ -337,9 +337,22 @@ describe("a new contact whose company is named without its CRM ID", () => {
     activate(crm);
     const failure = await call(name, domain).catch((err: Error) => err.message);
     expect(failure).toMatch(why);
-    expect(failure).toContain(`The company "Example" (${domain})`);
-    expect(failure).toMatch(/nothing was written/);
+    // One fixed form: no web address, of the item or of the CRM, is in it.
+    expect(failure).toMatch(/^The company "Example" of this contact [A-Za-z ]+, so nothing was written\.$/);
     expect(crm.createContact).not.toHaveBeenCalled();
+  });
+
+  // Put together here, so that no address with a password stands in the file.
+  const PRIVATE = [["https://ada", "made-up"].join(":") + "@example.org/", "https://example.org/x?signature=made-up", "https://example.org/#made-up", "made-up"];
+  it.each(PRIVATE)("keeps a private part of the web address out of every refusal (%#)", async (address) => {
+    for (const [name, found] of [["Example", []], ["Example", [{ id: "8", name: "Other", domainName: address }]], ["", []]] as const) {
+      const crm = holding(...found);
+      activate(crm);
+      const failure = await call(name, address).catch((err: Error) => inspect(err));
+      expect(failure).toMatch(/nothing was written/);
+      expect(failure).not.toContain("made-up");
+      expect(crm.createContact).not.toHaveBeenCalled();
+    }
   });
 
   it("writes nothing when the CRM cannot be asked, and keeps the CRM's own error text to itself", async () => {
@@ -351,7 +364,7 @@ describe("a new contact whose company is named without its CRM ID", () => {
     const logged = logs.flatMap((log) => log.mock.calls);
     logs.forEach((log) => log.mockRestore());
     expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toBe('The company "Example" (example.org) of this contact could not be looked up in the CRM, so nothing was written.');
+    expect((failure as Error).message).toBe('The company "Example" of this contact could not be looked up in the CRM, so nothing was written.');
     expect((failure as Error).cause).toBeUndefined();
     expect(logged).toStrictEqual([]);
     expect(crm.createContact).not.toHaveBeenCalled();

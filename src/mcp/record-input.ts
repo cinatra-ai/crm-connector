@@ -104,8 +104,9 @@ export function recordInput(raw: unknown, kind: Kind, action: "create" | "update
   const created = { name: newName, ...fields, ...(companyCrmId && { accountId: companyCrmId }) };
   if (companyCrmId || !(company.name || company.domainName)) return { input: created };
   if (!company.name || !company.domainName) {
-    const missing = company.name ? "web address (companyDomain)" : "name (companyName)";
-    refuse(`The item names the company "${company.name || company.domainName}" without its CRM ID (companyCrmId) and without its ${missing}`);
+    // The web address stays out of the sentence: it may hold a password or a signed query.
+    const [named, missing] = company.name ? [`the company "${company.name}"`, "web address (companyDomain)"] : ["a company", "name (companyName)"];
+    refuse(`The item names ${named} without its CRM ID (companyCrmId) and without its ${missing}`);
   }
   return { input: created, company };
 }

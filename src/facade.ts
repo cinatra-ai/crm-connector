@@ -59,7 +59,8 @@ const COMPANY_LOOKUP_LIMIT = 200;
  */
 async function theCompany(crm: Awaited<ReturnType<typeof connectBoundCrm>>["crm"], company: { name: string; domainName: string }) {
   const refuse = (reason: string): never => {
-    throw new Error(`The company "${company.name}" (${company.domainName}) of this contact ${reason}, so nothing was written.`);
+    // The web address stays out of the sentence: it may hold a password or a signed query.
+    throw new Error(`The company "${company.name}" of this contact ${reason}, so nothing was written.`);
   };
   const host = companyHost(company.domainName) || refuse("has no valid web address");
   let found: CrmAccount[];
