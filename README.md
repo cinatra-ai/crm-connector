@@ -23,4 +23,4 @@ Provider-agnostic CRM facade for Cinatra. Exposes 15 `crm_*` MCP tools (contacts
 - Provider-agnostic verbs — agents call the same tools for every CRM
 - Cinatra-shaped types — provider shapes collapse to Cinatra's shared `contact` / `account` / `list` types at the facade
 - Durable pointer repair — failed pointer writes are retried with exponential backoff and a stderr fallback
-- Provider-swap ready — the facade indirection allows adding new CRM providers without changing the agent call-sites
+- Reviewed writes — for an item, a contact or account write takes every value from the released version

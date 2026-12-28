@@ -19,6 +19,7 @@ import type { ExtensionMcpToolServer } from "@cinatra-ai/sdk-extensions";
 import { requireCrmRequestActorResolver, requireObjectsProvider } from "@cinatra-ai/sdk-extensions";
 import { getCrmDeps } from "../deps";
 import { z } from "zod";
+import { recordInput, reviewFields } from "./record-input";
 
 // FROZEN queue-name contract (cinatra#172 Stage H1). The repair enqueue goes
 // through the host `jobs` port (`getCrmDeps().enqueueJob`, bound from
@@ -314,13 +315,23 @@ function jsonResult<T>(value: T) {
 // `crm_account_search`, `crm_account_get`, `crm_list_search`, `crm_list_get` and
 // `crm_list_members_get` each call one search, get or find method of the chosen
 // CRM provider through the facade and write nothing, in the provider or in this
-// instance (no pointer row). The seven tools that create or change a record or a
-// list state nothing here yet. The statement lets the host tell "does not act
+// instance (no pointer row). The four writes of a contact or an account state the
+// reviewed item they send (cinatra#7949, below). The three list writes state
+// nothing here yet (cinatra#7950). The statement lets the host tell "does not act
 // outward" from "nothing stated". It is a statement, not a permission: the host
 // still decides the tool by its own rules. A host older than SDK ABI 2.9.0
 // cannot read the value and holds the tool during an agent run. Spread from a
 // constant so an SDK config type without the field still accepts it.
 const NO_OUTWARD = { outward: "none" as const };
+// The call names the item and its version; the host fills in that version's text. No value comes from a row of the card.
+const RECORD_WRITE = {
+  outward: {
+    subject: { artifactId: "artifactId", representationRevisionId: "representationRevisionId" },
+    bind: { revisionText: "recordJson" },
+  },
+};
+/** What a record write accepts: its own fields, or a reviewed item. An unknown field is kept, so that `recordInput` can refuse it beside an item. */
+const writeSchema = <S extends z.ZodRawShape>(schema: z.ZodObject<S>) => schema.partial().extend(reviewFields).loose();
 
 export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): void {
   // --------- Contacts (5 primitives) ---------
@@ -350,18 +361,20 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
       title: "crm_contact_create",
       description:
         "Create a CRM contact. Writes both the provider record and the cinatra.objects pointer row in one handler.",
-      inputSchema: ContactCreateSchema,
+      inputSchema: writeSchema(ContactCreateSchema),
+      ...RECORD_WRITE,
     },
-    async (raw) => jsonResult(await crmWrites.createContact(ContactCreateSchema.parse(raw), writeContactPointer)),
+    async (raw) => jsonResult(await crmWrites.createContact(ContactCreateSchema.parse(recordInput(raw, "contact", "create")), writeContactPointer)),
   );
   server.registerTool(
     "crm_contact_update",
     {
       title: "crm_contact_update",
       description: "Update a CRM contact by id.",
-      inputSchema: ContactUpdateSchema,
+      inputSchema: writeSchema(ContactUpdateSchema),
+      ...RECORD_WRITE,
     },
-    async (raw) => jsonResult(await crmWrites.updateContact(ContactUpdateSchema.parse(raw), writeContactPointer)),
+    async (raw) => jsonResult(await crmWrites.updateContact(ContactUpdateSchema.parse(recordInput(raw, "contact", "update")), writeContactPointer)),
   );
   server.registerTool(
     "crm_contact_find_by_email",
@@ -400,18 +413,20 @@ export function registerCrmConnectorPrimitives(server: ExtensionMcpToolServer): 
     {
       title: "crm_account_create",
       description: "Create a CRM account.",
-      inputSchema: AccountCreateSchema,
+      inputSchema: writeSchema(AccountCreateSchema),
+      ...RECORD_WRITE,
     },
-    async (raw) => jsonResult(await crmWrites.createAccount(AccountCreateSchema.parse(raw), writeAccountPointer)),
+    async (raw) => jsonResult(await crmWrites.createAccount(AccountCreateSchema.parse(recordInput(raw, "company", "create")), writeAccountPointer)),
   );
   server.registerTool(
     "crm_account_update",
     {
       title: "crm_account_update",
       description: "Update a CRM account by id.",
-      inputSchema: AccountUpdateSchema,
+      inputSchema: writeSchema(AccountUpdateSchema),
+      ...RECORD_WRITE,
     },
-    async (raw) => jsonResult(await crmWrites.updateAccount(AccountUpdateSchema.parse(raw), writeAccountPointer)),
+    async (raw) => jsonResult(await crmWrites.updateAccount(AccountUpdateSchema.parse(recordInput(raw, "company", "update")), writeAccountPointer)),
   );
 
   // --------- Lists (6 primitives) ---------
