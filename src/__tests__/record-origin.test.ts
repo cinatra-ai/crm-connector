@@ -182,6 +182,7 @@ describe("released CRM records", () => {
     expect(crm.createAccount.mock.calls).toStrictEqual([[{ name: "example.org", domainName: "example.org" }]]);
   });
 
+  const NO_COMPANY_ID = /^The item names a company but holds no CRM ID \(companyCrmId\) of it, so nothing was written\.$/;
   const rejected: [string, object, RegExp][] = [
     ["crm_account_create", item, /no text \(recordJson\)/],
     ["crm_account_create", { ...item, name: "A" }, /no text \(recordJson\)/],
@@ -194,8 +195,8 @@ describe("released CRM records", () => {
     ["crm_account_create", { recordJson: company({ name: "A", crmId: SEVEN }) }, /already in the CRM/],
     ["crm_contact_create", { recordJson: contact({ fullName: "A", crmId: SEVEN }) }, /already in the CRM/],
     ["crm_account_create", { recordJson: company({ name: "A", crmId: 7 }) }, /crmId is not text/],
-    ["crm_contact_create", { recordJson: contact({ fullName: "A", companyName: "Example" }) }, /companyCrmId/],
-    ["crm_contact_create", { recordJson: contact({ fullName: "A", companyDomain: "example.org" }) }, /companyCrmId/],
+    ["crm_contact_create", { recordJson: contact({ fullName: "A", companyName: "Example" }) }, NO_COMPANY_ID],
+    ["crm_contact_create", { recordJson: contact({ fullName: "A", companyDomain: "example.org" }) }, NO_COMPANY_ID],
     ["crm_contact_create", { recordJson: contact({ fullName: "A", companyCrmId: 7 }) }, /companyCrmId is not text/],
     ["crm_contact_create", { recordJson: "" }, /recordJson/],
     ["crm_contact_create", { recordJson: "null" }, /recordJson/],
@@ -236,6 +237,166 @@ describe("released CRM records", () => {
     await expect(result).rejects.toThrow(/nothing was written/);
     expect(resolveChosenProvider).not.toHaveBeenCalled();
     expect(saveObject).not.toHaveBeenCalled();
+  });
+});
+
+describe("a new contact whose company is named without its CRM ID", () => {
+  const call = (companyName: string, companyDomain: string, extra: object = {}) =>
+    callTool("crm_contact_create", {
+      artifactId: "item", representationRevisionId: "revision",
+      recordJson: JSON.stringify({ cinatraCrmRecord: 1, kind: "contact", fullName: "Ada", companyName, companyDomain, ...extra }),
+    });
+  const holding = (...found: object[]) => provider({ searchAccounts: vi.fn(async () => found) });
+
+  it("goes to the one company with this name and this web address", async () => {
+    const crm = holding(
+      { id: "1", name: "Example", domainName: "example.com" },
+      { id: "2", name: "Example Labs", domainName: "labs.example.org" },
+      { id: "3", name: "Example", domainName: null },
+      { id: "8", name: "Example", domainName: "example.org" },
+    );
+    activate(crm);
+    const { structuredContent } = await call(" Example ", "example.org");
+    expect(crm.searchAccounts.mock.calls).toStrictEqual([[{ query: "Example", limit: 200 }]]);
+    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada", accountId: "8" }]]);
+    expect(structuredContent).toEqual({ id: SEVEN, name: "Ada" });
+    expect(saveObject).not.toHaveBeenCalled();
+    expect(resolveChosenProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["example.org", "https://www.example.org/"],
+    ["https://WWW.Example.org:8443/about?x=1#team", "example.org"],
+    ["http://example.org", "https://EXAMPLE.ORG/en"],
+    ["www.example.org?a", "Example.org#b"],
+    ["münchen.example", "https://xn--mnchen-3ya.example"],
+  ])("compares the host alone: %s is %s", async (reviewed, held) => {
+    const crm = holding({ id: "8", name: " Example ", domainName: held });
+    activate(crm);
+    await call("Example", reviewed);
+    expect(crm.createContact).toHaveBeenCalledWith({ name: "Ada", accountId: "8" });
+  });
+
+  const BAD_HOSTS = [
+    "org", "example.o", "example.o1", "example.1a", "example.12", "example.org.", "example.-org", "example.org-", "example.o-g",
+    "ex_ample.org", "//example.org", "example.org:80a", "example.xn--",
+  ];
+  it.each([
+    ["a.bc", "a.bc"], ["3m.com", "3M.com"], ["a-b.example", "A-B.example"], ["1.2.example", "1.2.example"], ["example。org", "example.org"],
+    ["пример.рф", "xn--e1afmkfd.xn--p1ai"], ["MÜNCHEN.example", "mu\u0308nchen.example"], ["www.münchen.example", "xn--mnchen-3ya.example"],
+  ])("takes the host name %s, held as %s", async (reviewed, held) => {
+    const crm = holding({ id: "8", name: "Example", domainName: held });
+    activate(crm);
+    await call("Example", reviewed);
+    expect(crm.createContact).toHaveBeenCalledWith({ name: "Ada", accountId: "8" });
+  });
+
+  it.each([
+    ["straße.example", "strasse.example"], ["ı.example", "i.example"], ["münchen.example", "munchen.example"],
+  ])("the hosts %s and %s stay two hosts", async (reviewed, held) => {
+    const crm = holding({ id: "8", name: "Example", domainName: held });
+    activate(crm);
+    await expect(call("Example", reviewed)).rejects.toThrow(/is not in the CRM/);
+    expect(crm.createContact).not.toHaveBeenCalled();
+  });
+
+  // Names are compared as they are written, so no rule about letters can make two companies one.
+  it.each([
+    ["I", "ı"], ["Example", "EXAMPLE"], ["Straße", "Strasse"], ["Café", "Cafe\u0301"], ["ος", "οσ"], ["Example Labs", "Example  Labs"],
+    ["Example", "Exam\u00adple"], ["Müller", "Muller"], ["Example", "Example Labs"],
+  ])("the names %s and %s are two names, and two companies at one web address are refused", async (a, b) => {
+    for (const [reviewed, held] of [[a, b], [b, a]]) {
+      const crm = holding({ id: "8", name: held, domainName: "example.org" });
+      activate(crm);
+      await expect(call(reviewed, "example.org")).rejects.toThrow(/has another name in the CRM/);
+      expect(crm.createContact).not.toHaveBeenCalled();
+      const both = holding({ id: "8", name: a, domainName: "example.org" }, { id: "9", name: b, domainName: "www.example.org" });
+      activate(both);
+      await expect(call(reviewed, "example.org")).rejects.toThrow(/several companies in the CRM share/);
+      expect(both.createContact).not.toHaveBeenCalled();
+    }
+  });
+  const one = { id: "8", name: "Example", domainName: "example.org" };
+  it.each<[string, string, string, object[], RegExp]>([
+    ["no company is found", "Example", "example.org", [], /is not in the CRM/],
+    ["only the name is the same", "Example", "example.org", [{ ...one, domainName: "example.com" }], /is not in the CRM/],
+    ["only the web address is the same", "Example", "example.org", [{ ...one, name: "Example Labs" }], /has another name in the CRM/],
+    ["the CRM holds a subdomain", "Example", "example.org", [{ ...one, domainName: "shop.example.org" }], /is not in the CRM/],
+    ["neither has a valid web address", "Example", "http://", [{ ...one, domainName: "http://" }], /has no valid web address/],
+    ["both web addresses are broken", "Example", "http:/one.org", [{ ...one, domainName: "http:/two.org" }], /has no valid web address/],
+    // Neither a placeholder nor an IP address names a company, in whatever form it is written.
+    ...["n/a", "n.a", "unknown", "-", "123", "1.2", "0x7f.1", "1.0x7f", "https://1.2/x", "[2001:db8::1]", "１２３", "a%2eb", "ada@example.org", "exa mple.org", "example..org", ".org", "www.org", "https://https://example.org",
+      ...BAD_HOSTS]
+      .map((text): [string, string, string, object[], RegExp] => [`both hold ${text}`, "Example", text, [{ ...one, domainName: text }], /has no valid web address/]),
+    ["two companies are the same", "Example", "example.org", [one, { ...one, id: "9" }], /several companies in the CRM share/],
+    ["the answer may be cut off", "Example", "example.org", [one, ...Array.from({ length: 199 }, (_, i) => ({ id: `x${i}`, name: `Example ${i}` }))], /too many companies/],
+    ["the company has no usable ID", "Example", "example.org", [{ ...one, id: "" }], /no usable ID/],
+  ])("writes nothing when %s", async (_what, name, domain, found, why) => {
+    const crm = holding(...found);
+    activate(crm);
+    const failure = await call(name, domain).catch((err: Error) => err.message);
+    expect(failure).toMatch(why);
+    expect(failure).toMatch(/^The company of this contact [A-Za-z ]+, so nothing was written\.$/);
+    expect(crm.createContact).not.toHaveBeenCalled();
+  });
+
+  // An address may stand in the name too. It is put together here, so that no address with a password is in the file.
+  const PRIVATE = [["https://ada", "made-up"].join(":") + "@example.org/", "https://example.org/x?signature=made-up", "https://example.org/#made-up", "made-up"];
+  it.each(PRIVATE)("no refusal holds a value of the item or of the CRM (%#)", async (value) => {
+    const one = { id: "8", name: value, domainName: value };
+    const answers = [[], [one], [one, { ...one, id: "9" }], [{ ...one, name: "made-up too" }], [{ ...one, id: "" }], Array.from({ length: 200 }, () => one)];
+    let refused = 0;
+    for (const [name, domain] of [[value, value], [value, "example.org"], ["Example", value], [value, ""], ["", value]]) {
+      for (const found of answers) {
+        activate(holding(...found));
+        const failure = await call(name, domain).then(() => null, (err: Error) => inspect(err));
+        if (failure === null) continue;
+        refused++;
+        // The whole error: its text, its stack and a cause.
+        expect(failure).not.toContain("made-up");
+        expect(failure.split("\n")[0]).toMatch(/^Error: The (company of this contact|item names a company) [A-Za-z ()]+, so nothing was written\.$/);
+      }
+    }
+    expect(refused).toBeGreaterThan(20);
+  });
+
+  it("a similar company without a readable address stops nobody", async () => {
+    const crm = holding({ id: "9", name: "Example Labs", domainName: "n/a" }, { id: "8", name: "Example", domainName: "example.org" });
+    activate(crm);
+    await call("Example", "example.org");
+    expect(crm.createContact).toHaveBeenCalledWith({ name: "Ada", accountId: "8" });
+  });
+
+  it("writes nothing when the CRM cannot be asked, and keeps the CRM's own error text to itself", async () => {
+    const secret = Object.assign(new Error("connect to crm.example as key-one failed for bob@example.org"), { code: "ECONNREFUSED" });
+    const crm = provider({ searchAccounts: vi.fn(async () => Promise.reject(secret)) });
+    activate(crm);
+    const logs = [vi.spyOn(process.stderr, "write"), vi.spyOn(process.stdout, "write"), vi.spyOn(console, "error"), vi.spyOn(console, "warn"), vi.spyOn(console, "log")];
+    const failure = await call("Example", "example.org").catch((err: Error) => err);
+    const logged = logs.flatMap((log) => log.mock.calls);
+    logs.forEach((log) => log.mockRestore());
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('The company of this contact could not be looked up in the CRM, so nothing was written.');
+    expect((failure as Error).cause).toBeUndefined();
+    expect(logged).toStrictEqual([]);
+    expect(crm.createContact).not.toHaveBeenCalled();
+  });
+
+  it("asks for no company when the item holds its CRM ID, or names none", async () => {
+    const crm = holding(one);
+    activate(crm);
+    await call("Example", "example.org", { companyCrmId: SEVEN });
+    await call(" ", "");
+    expect(crm.searchAccounts).not.toHaveBeenCalled();
+    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada", accountId: "7" }], [{ name: "Ada" }]]);
+  });
+
+  it("does not take a company from a direct call", async () => {
+    const crm = holding(one);
+    activate(crm);
+    await callTool("crm_contact_create", { name: "Ada", company: { name: "Example", domainName: "example.org" } });
+    expect(crm.searchAccounts).not.toHaveBeenCalled();
+    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada" }]]);
   });
 });
 

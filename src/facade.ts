@@ -1,7 +1,9 @@
 import "server-only";
 
+import { domainToASCII } from "node:url";
+
 import type { CrmContact, CrmAccount, CrmList, CrmListMembership } from "./contract";
-import { connectBoundCrm } from "./deps";
+import { connectBoundCrm, usableId } from "./deps";
 import { numberFor, readRecordId, recordId, searchLists, withCopiedInput, wrapRecord } from "./record-id";
 
 async function connection(...ids: string[]) {
@@ -30,6 +32,61 @@ async function connectionForContact<T extends { accountId?: string | null }>(
   if (account) fields.accountId = numberFor(call.origin, account);
   return { ...call, fields };
 }
+
+/** Two or more labels; the last one has letters only, or is the ASCII form ("xn--") of another script. No IP address. */
+const ASCII_HOST = /^(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$/;
+
+/**
+ * A web address as companies are compared by it: the ASCII form of its host name as the platform converts it, without
+ * scheme, "www.", port, path, query and fragment. Two addresses with the same result name the same host.
+ * Empty when it is no web address; the caller then refuses.
+ */
+function companyHost(address: string | null | undefined): string {
+  const [, written = ""] = /^(?:[a-z][a-z0-9+.-]*:\/\/)?([^/?#:]*)(?::\d*)?(?:[/?#]|$)/i.exec((address ?? "").trim()) ?? [];
+  // Of the ASCII signs, a host name has letters, digits, dots and hyphens only.
+  if (/[^A-Za-z0-9.\-\u{80}-\u{10ffff}]/u.test(written)) return "";
+  const host = domainToASCII(written).replace(/^www\./, "");
+  return ASCII_HOST.test(host) ? host : "";
+}
+
+/** The most companies one lookup reads. A longer answer may hide a second match, so it is refused. */
+const COMPANY_LOOKUP_LIMIT = 200;
+
+/**
+ * The ID of the ONE company in the CRM with this web address (`companyHost`), which must have exactly this name.
+ * It is a resolution, never a choice: names are not made alike, and any doubt is refused, before anything is written.
+ * It sees the companies the CRM returns for the name; another one that the CRM's own search leaves out is not seen.
+ */
+async function theCompany(crm: Awaited<ReturnType<typeof connectBoundCrm>>["crm"], company: { name: string; domainName: string }) {
+  // Fixed words only: a name or an address of the item or the CRM may hold a password or a signed query.
+  const refuse = (reason: string): never => {
+    throw new Error(`The company of this contact ${reason}, so nothing was written.`);
+  };
+  const host = companyHost(company.domainName) || refuse("has no valid web address");
+  let found: CrmAccount[];
+  try {
+    found = await crm.searchAccounts({ query: company.name.trim(), limit: COMPANY_LOOKUP_LIMIT });
+  } catch {
+    // The provider's own text may hold connection details or another record's data, so it goes nowhere.
+    return refuse("could not be looked up in the CRM");
+  }
+  if (found.length >= COMPANY_LOOKUP_LIMIT) refuse("has a name that too many companies in the CRM share");
+  const same = found.filter((one) => companyHost(one.domainName) === host);
+  if (same.length === 0) refuse("is not in the CRM");
+  if (same.length > 1) refuse("has a web address that several companies in the CRM share");
+  if (same[0]!.name?.trim() !== company.name.trim()) refuse("has another name in the CRM");
+  const { id } = same[0]!;
+  return usableId(id) ? id : refuse("has no usable ID in the CRM");
+}
+
+/** Creates a contact whose company is named but not known by its CRM ID. The ID found serves this write only. */
+export const createContactOfCompany = withCopiedInput(
+  async (input: ContactFields, company: { name: string; domainName: string }) => {
+    const { crm, origin } = await connection();
+    const accountId = await theCompany(crm, company);
+    return wrapRecord(origin, await crm.createContact({ ...withoutId(input), accountId }));
+  },
+);
 
 async function membership(method: "addListMember" | "removeListMember", input: CrmListMembership) {
   const { crm, numbers: [listId, objectId] } = await connection(input.listId, input.objectId);
