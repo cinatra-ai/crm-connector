@@ -16,7 +16,7 @@ import { CRM_OBJECT_TYPE_DEFINITIONS } from "./object-type-definitions";
 
 /**
  * Register all three CRM object types (account / contact / list) so the
- * substrate can classify the pointer rows the CRM facade writes. Idempotent —
+ * substrate can classify the pointer rows the agents save. Idempotent —
  * the host objects provider's `registerObjectType` is replace-by-id, so calling
  * this more than once (boot module + host registry warmer) is safe.
  */

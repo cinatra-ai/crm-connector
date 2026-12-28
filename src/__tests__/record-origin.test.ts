@@ -1,7 +1,7 @@
-// Every stored contact and company records the CRM that accepted it: the
-// provider the host had chosen and that provider's own workspace id. These
-// tests go through register(ctx) and the registered tools with made-up providers,
-// because the value must be fixed before the write and must survive a later repair.
+// The id of every contact and company names the CRM that accepted it: the
+// provider the host had chosen and that provider's own workspace id. The
+// connector saves no entry of the record itself (cinatra#6464). These tests go
+// through register(ctx) and the registered tools with made-up providers.
 
 import { inspect } from "node:util";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -95,10 +95,7 @@ function activate(one: unknown = provider(), two: unknown = provider(), provider
     authSession: { getActor: async () => ({ userId: "user-7", organizationId: "org-1", orgRole: "member" }) },
     jobs: { enqueue: enqueueJob },
   } as unknown as ExtensionHostContext);
-  return {
-    writer: registry.get("crm-pointer-writer")![0]!.impl as { writePointer(payload: unknown): Promise<void> },
-    registry,
-  };
+  return { registry };
 }
 
 beforeEach(() => {
@@ -130,7 +127,6 @@ describe("released CRM records", () => {
       name: "Ada", email: "ada@example.org", title: "Engineer",
       linkedinUrl: "https://example.org/ada", accountId: "7",
     }]]);
-    expect(saveObject).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -156,7 +152,6 @@ describe("released CRM records", () => {
     });
     expect(crm.updateContact.mock.calls).toStrictEqual([[{ id: "7", patch: { title: "CEO" } }]]);
     expect(crm.updateAccount.mock.calls).toStrictEqual([[{ id: "7", patch: { name: "Example" } }]]);
-    expect(saveObject).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -265,45 +260,28 @@ describe("a direct call of a record write", () => {
   });
 });
 
-describe("a written contact or company records its CRM", () => {
-  describe.each(["with", "without"])("%s a workspace", (workspace) => {
-    it.each(WRITES.filter(([tool]) => tool.endsWith("_create")))(
-      "%s saves all required fields",
-      async (tool, input) => {
-        activate(workspace === "with" ? provider() : provider({ describeWorkspace: undefined }));
-        await callTool(tool, input);
-        const { typeHint, rawData } = saveObject.mock.calls[0]![0];
-        const definition = CRM_OBJECT_TYPE_DEFINITIONS.find(({ type }) => type === typeHint);
-        const fields = ["name", "external_id", "external_source"];
-        expect(definition?.crudPolicy?.requiredFields).toEqual(fields);
-        for (const field of fields) {
-          expect(rawData[field]).toBeTypeOf("string");
-          expect(rawData[field]).toMatch(/\S/);
-        }
-      },
-    );
-  });
-
-  it.each(WRITES)("%s stores provider and workspace beside the number", async (tool, input) => {
-    activate();
-    await callTool(tool, input);
-    expect(saveObject.mock.calls[0]![0].rawData).toMatchObject({
-      external_id: "7",
-      external_source: ONE,
-      external_workspace: "ws-1",
-    });
+describe("a written contact or company names its CRM", () => {
+  it.each(WRITES)("%s answers with the scoped id, saves no entry and queues no job", async (tool, input) => {
+    // Everything a save needs is there: a caller, the host's store and its queue.
+    const { registry } = activate();
+    const { structuredContent } = await callTool(tool, input);
+    expect(structuredContent).toMatchObject({ id: SEVEN });
+    expect(order).toEqual(["workspace", "write"]);
+    expect(saveObject).not.toHaveBeenCalled();
+    expect(enqueueJob).not.toHaveBeenCalled();
+    expect(registry.has("crm-pointer-writer")).toBe(false);
   });
 
   it.each(WRITES)("%s finds the provider once and learns the workspace before it writes", async (tool, input) => {
-    // A second look would find another choice: the entry would name a CRM that does not hold the record.
+    // A second look would find another choice: the id would name a CRM that does not hold the record.
     resolveChosenProvider
       .mockReturnValueOnce({ kind: "chosen", providerId: ONE })
       .mockReturnValue({ kind: "chosen", providerId: TWO });
     activate();
-    await callTool(tool, input);
+    const { structuredContent } = await callTool(tool, input);
     expect(resolveChosenProvider).toHaveBeenCalledTimes(1);
     expect(order).toEqual(["workspace", "write"]);
-    expect(saveObject.mock.calls[0]![0].rawData.external_source).toBe(ONE);
+    expect(structuredContent).toMatchObject({ id: SEVEN });
   });
 
   it.each(WRITES)("%s does not write while the workspace is not known", async (tool, input) => {
@@ -325,12 +303,10 @@ describe("a written contact or company records its CRM", () => {
     expect(structuredContent).toEqual({ id: SEVEN, name: "Ada" });
   });
 
-  it("stores the provider alone when the provider has no member that names a workspace", async () => {
+  it("names the provider alone when the provider has no member that names a workspace", async () => {
     activate(provider({ describeWorkspace: undefined }));
-    await callTool("crm_contact_create", { name: "Ada" });
-    const { rawData } = saveObject.mock.calls[0]![0];
-    expect(rawData.external_source).toBe(ONE);
-    expect(rawData).not.toHaveProperty("external_workspace");
+    const { structuredContent } = await callTool("crm_contact_create", { name: "Ada" });
+    expect(structuredContent).toEqual({ id: "crm:%40example%2Fcrm-provider-one::7", name: "Ada" });
   });
 
   it.each([
@@ -354,7 +330,6 @@ describe("a written contact or company records its CRM", () => {
     activate(provider({ describeWorkspace: vi.fn(async () => ({ workspaceId })) }));
     const { structuredContent } = await callTool("crm_contact_create", { name: "Ada" });
     expect(structuredContent).toEqual({ id: "crm:%40example%2Fcrm-provider-one:ws-%F0%9F%98%80:7", name: "Ada" });
-    expect(saveObject.mock.calls[0]![0].rawData.external_workspace).toBe(workspaceId);
   });
 
   it("keeps the text of the provider's error out of the answer and the log", async () => {
@@ -389,8 +364,8 @@ describe("a written contact or company records its CRM", () => {
       async describeWorkspace(this: { id: string }) { return { workspaceId: this.id }; },
     });
     activate(crm);
-    await callTool("crm_contact_create", { name: "Ada" });
-    expect(saveObject.mock.calls[0]![0].rawData.external_workspace).toBe("ws-own");
+    const { structuredContent } = await callTool("crm_contact_create", { name: "Ada" });
+    expect(structuredContent).toEqual({ id: recordId({ providerId: ONE, workspaceId: "ws-own" }, "7"), name: "Ada" });
   });
 
   it("facade list search returns scoped ids without registering crm-list-reader", async () => {
@@ -428,53 +403,6 @@ describe("a written contact or company records its CRM", () => {
   });
 });
 
-describe("the repair job keeps the CRM of the first write", () => {
-  it.each(WRITES)("%s: stores exactly what the first write would have stored, after the choice has changed", async (tool, input) => {
-    const { writer } = activate();
-    saveObject.mockRejectedValueOnce(new Error("database not reachable"));
-    await callTool(tool, input);
-    const firstWrite = saveObject.mock.calls[0]![0];
-    // The queue keeps the payload as JSON.
-    const queued = JSON.parse(JSON.stringify(enqueueJob.mock.calls[0]![1]));
-    expect(queued).toMatchObject({ externalId: "7", providerId: ONE, workspaceId: "ws-1" });
-
-    resolveChosenProvider.mockClear().mockReturnValue({ kind: "chosen", providerId: TWO });
-    await writer.writePointer(queued);
-
-    const repair = saveObject.mock.calls[1]![0];
-    expect(repair.typeHint).toBe(firstWrite.typeHint);
-    expect(repair.rawData).toEqual(firstWrite.rawData);
-    expect(repair.actor).toEqual(firstWrite.actor);
-    expect(repair.actor).toMatchObject({ orgId: "org-1", userId: "user-7" });
-    expect(repair.rawData).toMatchObject({ external_source: ONE, external_workspace: "ws-1" });
-    expect(resolveChosenProvider).not.toHaveBeenCalled();
-  });
-
-  it("fails so that the queue tries again, and writes the same entry on the next try", async () => {
-    const { writer } = activate();
-    const queued = {
-      type: "contact", externalId: "7", name: "Ada",
-      providerId: ONE, workspaceId: "ws-1", orgId: "org-1", userId: null,
-    };
-    saveObject.mockRejectedValueOnce(new Error("database not reachable"));
-    await expect(writer.writePointer(queued)).rejects.toThrow("database not reachable");
-    await writer.writePointer(queued);
-    expect(saveObject.mock.calls[1]![0]).toEqual(saveObject.mock.calls[0]![0]);
-  });
-
-  it("refuses an entry that names no CRM, because the save would remove a recorded one", async () => {
-    const { writer } = activate();
-    const entry = { type: "contact", externalId: "7", name: "Ada", orgId: "org-1" };
-    await expect(writer.writePointer(entry)).rejects.toThrow(/without the CRM/);
-    // Not stated is not the same as null, which says that the CRM has no workspaces.
-    await expect(writer.writePointer({ ...entry, providerId: ONE })).rejects.toThrow(/without the CRM/);
-    for (const [providerId, workspaceId] of [[ONE, ""], [ONE, " "], [" ", "ws-1"], [" ", null]]) {
-      await expect(writer.writePointer({ ...entry, providerId, workspaceId })).rejects.toThrow(/without the CRM/);
-    }
-    expect(saveObject).not.toHaveBeenCalled();
-  });
-});
-
 describe("a slot shared with another version of this package", () => {
   const slot = Symbol.for("@cinatra-ai/crm-connector:host-deps/v1");
 
@@ -508,7 +436,7 @@ describe("a slot shared with another version of this package", () => {
 
     await expect(writeTo()).rejects.toThrow(/restart/);
     expect(() => resolveProvider().getContact({ id: "7" })).toThrow(TypeError);
-    expect(Reflect.ownKeys(holder[slot]!).sort()).toEqual(["connectChosenCrm", "enqueueJob", "getActor"]);
+    expect(Reflect.ownKeys(holder[slot]!).sort()).toEqual(["connectChosenCrm", "getActor"]);
     for (const crm of [previous, current]) {
       for (const member of Object.values(crm)) expect(member).not.toHaveBeenCalled();
     }
@@ -670,32 +598,22 @@ describe("record ids through the registered tools", () => {
 
   it.each([
     {
-      kind: "contact", type: "contact", tool: "crm_contact_create", method: "createContact",
+      kind: "contact", tool: "crm_contact_create", method: "createContact",
       returned: { ...contact, inLists: ["group"] },
       expected: { id: original.contact, accountId: original.account, name: "Test", cinatraObjectId: "local", inLists: ["group"] },
     },
     {
-      kind: "company", type: "account", tool: "crm_account_create", method: "createAccount",
+      kind: "company", tool: "crm_account_create", method: "createAccount",
       returned: { ...account, inLists: ["group"] },
       expected: { id: original.account, name: "Group", inLists: ["group"] },
     },
-  ])("keeps the original $kind when the provider reuses it during the pointer save", async ({
-    type, tool, method, returned, expected,
-  }) => {
+  ])("answers with its own copy of the $kind the provider returned", async ({ tool, method, returned, expected }) => {
     activate(provider({ [method]: vi.fn(async () => returned) }));
-    let finish!: () => void;
-    saveObject.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
-    const { id, name } = returned;
-    const pending = callTool(tool, { name });
-    await vi.waitFor(() => expect(saveObject).toHaveBeenCalledOnce());
+    const { structuredContent } = await callTool(tool, { name: returned.name });
     Object.assign(returned, { id: "42", name: "Other", accountId: "43" });
     returned.inLists[0] = "other";
     returned.inLists.push("extra");
-    finish();
-    expect((await pending).structuredContent).toStrictEqual(expected);
-    expect(saveObject.mock.calls[0]![0].rawData).toStrictEqual({
-      type, external_id: id, name, external_source: ONE, external_workspace: "ws-1",
-    });
+    expect(structuredContent).toStrictEqual(expected);
   });
 
   const entrances = [
@@ -851,21 +769,11 @@ describe("record ids through the registered tools", () => {
     });
 
     if (method === "createContact" || method === "updateContact") {
-      it.each([false, true])(`${tool} stores the contact before rejecting a malformed accountId (save fails: %s)`, async (fails) => {
+      it(`${tool} refuses a malformed accountId of the returned contact`, async () => {
         activate(provider({ [method]: vi.fn(async () => ({ ...contact, id: "42", accountId: 8 })) }));
-        if (fails) saveObject.mockRejectedValueOnce(new Error("database not reachable"));
-
         await expect(callTool(tool, input(original))).rejects.toThrow("The CRM returned an unusable record id.");
-        expect(saveObject).toHaveBeenCalledOnce();
-        expect(saveObject.mock.calls[0]![0].rawData).toMatchObject({
-          external_id: "42", external_source: ONE, external_workspace: "ws-1",
-        });
-        expect(enqueueJob).toHaveBeenCalledTimes(fails ? 1 : 0);
-        if (fails) {
-          expect(enqueueJob.mock.calls[0]![1]).toMatchObject({
-            externalId: "42", providerId: ONE, workspaceId: "ws-1",
-          });
-        }
+        expect(saveObject).not.toHaveBeenCalled();
+        expect(enqueueJob).not.toHaveBeenCalled();
       });
     }
   }
