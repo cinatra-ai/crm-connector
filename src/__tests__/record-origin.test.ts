@@ -362,7 +362,7 @@ describe("a new contact whose company is named without its CRM ID", () => {
   const LONG_HOST = [..."abcd"].map((sign, i) => sign.repeat(i < 3 ? 63 : 57)).join(".") + ".org";
   const BAD_HOSTS = [
     "org", "example.o", "example.o1", "example.1a", "example.12", "example.org.", "example.-org", "example.org-", "example.o-g",
-    "ex_ample.org", "//example.org", "example.org:80a", "example.xn--", "example.xn--p1ai-", `${LONG_HOST}a`, "example\u00a0labs.org", "example\u2003labs.org", "example.org/a\rb",
+    "ex_ample.org", "//example.org", "example.org:80a", "example.xn--", "example.xn--p1ai-", `${LONG_HOST}a`, `www.${LONG_HOST}`, "example\u00a0labs.org", "example\u2003labs.org", "example.org/a\rb",
     // Every part that is not compared has to be valid as well.
     "example.org:65536", "https://example.org:99999999999999999999/x", "https://example.org:-1", "ftp://example.org", "mailto://example.org", "acme.web://example.org", "acme.web:/example.org", "example.org:", "javascript://example.org/x",
     "-example.org", "example-.org", "a.-b.org", "a.b-.org", "a".repeat(64) + ".org", "example." + "a".repeat(64), ("a".repeat(50) + ".").repeat(5) + "org", "example.org/a\u0000b",
@@ -415,10 +415,15 @@ describe("a new contact whose company is named without its CRM ID", () => {
   });
 
   const one = { id: "8", name: "Example", domainName: "example.org" };
+  /** The company with one field that its class computes: the field is not on the object itself. */
+  const computed = (field: "name" | "domainName") => {
+    const { [field]: value, ...fields } = { ...one, id: "9" };
+    return Object.assign(Object.create({ get [field]() { return value; } }) as object, fields);
+  };
   it.each<[string, string, string, object[], string]>([
     ["no company is found", "Example", "example.org", [], ABSENT],
     ["only the name is the same", "Example", "example.org", [{ ...one, domainName: "example.com" }], ABSENT],
-    ...[null, undefined, ""].map((domainName): [string, string, string, object[], string] =>
+    ...[null, ""].map((domainName): [string, string, string, object[], string] =>
       [`the only company with this name has the web address ${JSON.stringify(domainName)}`, "Example", "example.org", [{ ...one, domainName }], ABSENT]),
     ...[null, undefined, "", " "].map((held): [string, string, string, object[], string] =>
       [`the company at this web address has the name ${JSON.stringify(held)}`, "Example", "example.org", [{ ...one, name: held }], OTHER_NAME]),
@@ -439,10 +444,13 @@ describe("a new contact whose company is named without its CRM ID", () => {
         [`only the CRM holds ${text}`, "Example", "example.org", [{ ...one, domainName: text }], ABSENT],
       ]),
     ["two companies are the same", "Example", "example.org", [one, { ...one, id: "9" }], SEVERAL],
+    ["three companies are the same", "Example", "example.org", [one, { ...one, id: "9" }, { ...one, id: "10" }], SEVERAL],
+    ["the class of a second company computes its name", "Example", "example.org", [one, computed("name")], SEVERAL],
+    ["the class of the company computes its name", "Example", "example.org", [computed("name")], OTHER_NAME],
     ["the CRM holds the company twice under one ID", "Example", "example.org", [one, one], SEVERAL],
     ["one of two companies has no usable ID", "Example", "example.org", [one, { ...one, id: null }], NO_LOOKUP],
-    ["the answer may be cut off", "Example", "example.org", [one, ...Array.from({ length: 199 }, (_, i) => ({ id: `x${i}`, name: `Example ${i}` }))], TOO_MANY],
-    ["the answer is longer than was asked for", "Example", "example.org", [one, ...Array.from({ length: 200 }, (_, i) => ({ id: `x${i}`, name: `Example ${i}` }))], TOO_MANY],
+    ["the answer may be cut off", "Example", "example.org", [one, ...Array.from({ length: 199 }, (_, i) => ({ id: `x${i}`, name: `Example ${i}`, domainName: null }))], TOO_MANY],
+    ["the answer is longer than was asked for", "Example", "example.org", [one, ...Array.from({ length: 200 }, (_, i) => ({ id: `x${i}`, name: `Example ${i}`, domainName: null }))], TOO_MANY],
     ...["", " ", 8, null, "\ud800"].map((id): [string, string, string, object[], string] =>
       [`the company has the unusable ID ${JSON.stringify(id)}`, "Example", "example.org", [{ ...one, id }], NO_LOOKUP]),
   ])("writes nothing when %s", async (_what, name, domain, found, why) => {
@@ -551,6 +559,8 @@ describe("a new contact whose company is named without its CRM ID", () => {
   it.each<[string, unknown]>([
     ["nothing", undefined], ["null", null], ["a number", 1], ["a text", "Example"], ["one company alone", one],
     ["a list in an object", { items: [one] }], ["an object with a length", { length: 1, 0: one }], ["a set", new Set([one])], ["an iterator", [one].values()],
+    ["a second company whose address its class computes", [one, computed("domainName")]], ["one company whose address its class computes", [computed("domainName")]],
+    ["a company without a web address field", [one, { id: "9", name: "Example" }]], ["a company whose web address is undefined", [one, { ...one, id: "9", domainName: undefined }]],
     ["a list with a gap", sparse], ["a list in a list", [[one]]],
     ...[null, undefined, "Example", 7].map((row): [string, unknown] => [`a list with ${JSON.stringify(row)} in it`, [one, row]]),
     ...["name", "domainName"].flatMap((field) => [7, true, {}, ["Example"]].map((value): [string, unknown] =>

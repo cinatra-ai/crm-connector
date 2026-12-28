@@ -142,8 +142,11 @@ export const crmFacade = {
 /** The most companies one lookup reads. A longer answer may hide a second match, so it is refused. */
 const COMPANY_LOOKUP_LIMIT = 200;
 
-/** The one form of an answer that a lookup reads. */
-const FOUND_COMPANIES = z.array(z.object({ id: z.string(), name: z.string().nullish(), domainName: z.string().nullish() }));
+/**
+ * The one form of an answer that a lookup reads. A company without the field for its web address makes the answer unreadable:
+ * the address may have been lost on the way, and the company would be passed over as a second match.
+ */
+const FOUND_COMPANIES = z.array(z.object({ id: z.string(), name: z.string().nullish(), domainName: z.string().nullable() }));
 
 /**
  * The ID of the ONE company in the CRM with this web address (`companyHost`), which must have this name.
