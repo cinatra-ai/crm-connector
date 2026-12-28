@@ -301,6 +301,40 @@ describe("a lookup in doubt", () => {
     expectWrites(crm, {});
   });
 
+  it.each<[string, object, string]>([
+    ["another name", { name: "Other" }, SEVERAL],
+    ["no name", { name: undefined }, SEVERAL],
+    ["another web address", { domainName: "other.example" }, NO_LOOKUP],
+    ["a web address that is not read", { domainName: "example.org/about" }, NO_LOOKUP],
+    ["no web address", { domainName: null }, NO_LOOKUP],
+    ["another name and another web address", { name: "Other", domainName: "other.example" }, NO_LOOKUP],
+    ["no name and no web address", { name: null, domainName: null }, NO_LOOKUP],
+  ])("writes nothing when the ID of the company also stands at a company with %s", async (_what, other, message) => {
+    const [far, second] = [{ id: "9", name: "Example", domainName: "far.example" }, { ...one, ...other }];
+    for (const found of [[one, second], [second, one], [one, far, second], [second, far, one], [far, second, one, far]]) {
+      const crm = holding(...found);
+      activate(crm);
+      await refusal(() => create("Example", "example.org"), message);
+      expect(crm.searchAccounts).toHaveBeenCalledTimes(1);
+      expectWrites(crm, {});
+    }
+  });
+
+  it("writes nothing when the reviewed name and address stand at two companies of one ID", async () => {
+    for (const found of [[{ ...one, name: "Other" }, { ...one, domainName: "other.example" }], [{ ...one, domainName: "other.example" }, { ...one, name: "Other" }]]) {
+      const crm = holding(...found);
+      activate(crm);
+      await refusal(() => create("Example", "example.org"), NO_LOOKUP);
+      expectWrites(crm, {});
+    }
+  });
+
+  it("goes to the company although two others share an ID", async () => {
+    const crm = holding({ id: "9", name: "Example", domainName: "far.example" }, one, { id: "9", name: "Other", domainName: "other.example" });
+    activate(crm);
+    await expectWritten(crm, create("Example", "example.org"));
+  });
+
   it("goes to the one company in the longest answer that is not cut off", async () => {
     const crm = holding(...others(198), one);
     activate(crm);

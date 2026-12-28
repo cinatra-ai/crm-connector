@@ -134,7 +134,8 @@ const FOUND_COMPANIES = z.array(z.object({ id: z.string(), name: z.string().null
 /**
  * The ID of the ONE company in the CRM with this web address (`hostOf`), which must have this name.
  * White space at the ends of a name does not count, as in every text the connector reads from an item.
- * It is a resolution, never a choice: names are not made alike, and any doubt is refused.
+ * It is a resolution, never a choice: names are not made alike, and any doubt between the companies at this address is refused.
+ * A company whose address is not read is passed over, unless it has the ID of the one that is chosen.
  * It sees the companies the CRM returns for the name; another one that the CRM's own search leaves out is not seen.
  */
 async function findCompany(company: { name: string; domainName: string }): Promise<string> {
@@ -154,6 +155,8 @@ async function findCompany(company: { name: string; domainName: string }): Promi
   const same = found.filter((one) => hostOf(one.domainName) === host);
   if (same.length === 0) refuse("is not in the CRM");
   if (same.length > 1) refuse("has a web address that several companies in the CRM share");
+  // Asked of the whole answer: a company that the filter left out may hold the same ID and contradict the one that is chosen.
+  if (found.filter((one) => one.id === same[0]!.id).length > 1) refuse("could not be looked up in the CRM");
   if (same[0]!.name?.trim() !== company.name) refuse("has another name in the CRM");
   return same[0]!.id;
 }
