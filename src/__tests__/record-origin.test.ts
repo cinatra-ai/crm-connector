@@ -268,7 +268,7 @@ describe("a new contact whose company is named without its CRM ID", () => {
     ["https://WWW.Example.org:8443/about?x=1#team", "example.org"],
     ["http://example.org", "https://EXAMPLE.ORG/en"],
   ])("compares the host alone: %s is %s", async (reviewed, held) => {
-    const crm = holding({ id: "8", name: "EXAMPLE", domainName: held });
+    const crm = holding({ id: "8", name: " EXAMPLE ", domainName: held });
     activate(crm);
     await call("Example", reviewed);
     expect(crm.createContact).toHaveBeenCalledWith({ name: "Ada", accountId: "8" });
@@ -281,6 +281,8 @@ describe("a new contact whose company is named without its CRM ID", () => {
     ["only the web address is the same", "Example", "example.org", [{ ...one, name: "Example Labs" }], /is not in the CRM/],
     ["the CRM holds a subdomain", "Example", "example.org", [{ ...one, domainName: "shop.example.org" }], /is not in the CRM/],
     ["neither has a valid web address", "Example", "http://", [{ ...one, domainName: "http://" }], /has no valid web address/],
+    ["both hold a text that is no web address", "Example", "n/a", [{ ...one, domainName: "n/a" }], /has no valid web address/],
+    ["both web addresses are broken", "Example", "http:/one.org", [{ ...one, domainName: "http:/two.org" }], /has no valid web address/],
     ["two companies are the same", "Example", "example.org", [one, { ...one, id: "9" }], /is in the CRM 2 times/],
     ["the answer may be cut off", "Example", "example.org", [one, ...Array.from({ length: 199 }, (_, i) => ({ id: `x${i}`, name: `Example ${i}` }))], /too many companies/],
     ["the company has no usable ID", "Example", "example.org", [{ ...one, id: "" }], /no usable ID/],

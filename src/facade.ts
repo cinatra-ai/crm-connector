@@ -33,12 +33,14 @@ async function connectionForContact<T extends { accountId?: string | null }>(
 
 /**
  * A web address as companies are compared by it: the host alone, in lower case, without scheme, "www.", port, path,
- * query and fragment. The search steps of the agents use the same words. Empty when the text holds no host.
+ * query and fragment. The search steps of the agents use the same words. Empty when the text holds no host with a dot: two texts like "n/a" are no
+ * address, so they never make two companies the same.
  */
 function companyHost(address: string | null | undefined): string {
   const text = (address ?? "").trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
   try {
-    return new URL(`https://${text}`).hostname.replace(/^www\./, "");
+    const host = new URL(`https://${text}`).hostname.replace(/^www\./, "");
+    return host.includes(".") ? host : "";
   } catch {
     return "";
   }
