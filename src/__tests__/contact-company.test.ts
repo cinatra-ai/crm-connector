@@ -203,22 +203,24 @@ describe("the web address of a company", () => {
 
   // An address with a password is put together here, so that none is in the file.
   const WITH_PASSWORD = ["https://ada", "word@example.org"].join(":");
-  const NOT_READ: [string, string][] = [
+  // Behind an address stand the readable ones, besides example.org, that a wrong reading of it could give.
+  const NOT_READ: [string, string, string[]?][] = [
     ["a path", "example.org/about"], ["a path behind a scheme", "https://example.org/about"], ["a path with a colon", "example.org/path:word"],
     ["a path with a colon behind a scheme", "https://example.org/path:word"], ["two slashes at the end", "example.org//"],
     ["a port", "example.org:443"], ["a port behind a scheme", "https://example.org:443/"], ["a port that is too high", "example.org:65536"],
     ["a colon without a port", "example.org:"], ["a query", "example.org?a=b"], ["a query behind the slash", "https://example.org/?a=b"], ["a fragment", "example.org#a"],
     ["a user name", "https://ada@example.org"], ["a user name and a password", WITH_PASSWORD], ["an email address", "ada@example.org"],
-    ["an email address with a host before it", "example.org?ada@people.example"], ["a wide @", "ada＠example.org"],
+    ["an email address with a host before it", "example.org?ada@people.example", ["people.example"]], ["a wide @", "ada＠example.org"],
     ["the scheme twice", "https://https://example.org"], ["another scheme", "ftp://example.org"], ["a script", "javascript://example.org"], ["a scheme without slashes", "https:example.org"],
     ["a scheme with one slash", "https:/example.org"], ["a scheme with three slashes", "https:///example.org"], ["no scheme before the slashes", "//example.org"], ["a scheme alone", "https://"],
-    ["a tab inside", "exam\tple.org"], ["a tab in the scheme", "ht\ttps://example.org"], ["a line break inside", "example.org\nother.org"], ["a space inside", "exam ple.org"],
-    ["two addresses", "https://example.org/ https://other.example/"], ["a comma", "example.org,other.example"], ["a control sign", "example.org\u0000"], ["a space without width", "example\u200b.org"],
-    ["a backslash", "https:\\\\example.org"], ["a percent sign", "example%2eorg"], ["an underscore", "exam_ple.org"],
+    ["a tab inside", "exam\tple.org", ["ple.org"]], ["a tab in the scheme", "ht\ttps://example.org"], ["a line break inside", "example.org\nother.org", ["other.org", "example.orgother.org"]], ["a space inside", "exam ple.org", ["ple.org"]],
+    ["two addresses", "https://example.org/ https://other.example/", ["other.example"]], ["a comma", "example.org,other.example", ["other.example", "example.orgother.example"]], ["a control sign", "example.org\u0000"], ["a space without width", "example\u200b.org"],
+    ["a backslash", "https:\\\\example.org"], ["a percent sign", "example%2eorg"], ["an underscore", "exam_ple.org", ["ple.org", "exam-ple.org"]],
     ["a dot at the end", "example.org."], ["a dot at the start", ".example.org"], ["two dots", "example..org"], ["a hyphen at the start", "-example.org"], ["a hyphen at the end of a part", "example-.org"],
     ["one word", "example"], ["a placeholder", "n/a"], ["a placeholder with a dot", "n.a"], ["a number", "123"], ["a version", "1.2.3"], ["an IP address in brackets", "[::1]"], ["an end with a digit", "example.o1"],
-    ["an end with one letter", "example.o"], ["another script", "münchen.example"], ["an end in another script", "example.рф"], ["an encoded end", "example.xn--p1ai"], ["a wide dot", "example。org"],
-    ["a letter that only looks like k", "\u212aelvin.example"], ["a part that is too long", `${"a".repeat(64)}.org`], ["an end that is too long", `example.${"a".repeat(64)}`],
+    ["an end with one letter", "example.o"], ["another script", "münchen.example", ["munchen.example", "muenchen.example", "mnchen.example", "nchen.example", "xn--mnchen-3ya.example"]], ["an end in another script", "example.рф"], ["an encoded end", "example.xn--p1ai", ["example.xn"]], ["a wide dot", "example。org"],
+    ["a letter that only looks like k", "\u212aelvin.example", ["kelvin.example", "elvin.example"]], ["a letter that is an s in capitals", "\u017fhop.example", ["shop.example", "hop.example"]], ["a wide letter", "\uff45xample.org", ["xample.org"]],
+    ["a part that is too long", `${"a".repeat(64)}.org`, [`${LABEL}.org`]], ["an end that is too long", `example.${"a".repeat(64)}`, [`example.${LABEL}`]],
   ];
   it.each(NOT_READ)("is not read with %s: the contact is refused before the CRM is asked", async (_what, address) => {
     const crm = holding({ ...one, domainName: address });
@@ -228,16 +230,18 @@ describe("the web address of a company", () => {
     expectWrites(crm, {});
   });
 
-  it.each([...NOT_READ, ["nothing in it", ""], ["null", null], ["a space before it", " example.org"], ["a tab after it", "example.org\t"]] as [string, string | null][])(
-    "is not read with %s: such a company of the CRM is passed over", async (_what, address) => {
-      const alone = holding({ ...one, domainName: address });
-      activate(alone);
-      await refusal(() => create("Example", "example.org"), ABSENT);
-      expect(alone.searchAccounts).toHaveBeenCalledTimes(1);
-      expectWrites(alone, {});
-      const beside = holding({ ...one, id: "9", domainName: address }, one, { ...one, id: "10", domainName: address });
-      activate(beside);
-      await expectWritten(beside, create("Example", "example.org"));
+  it.each([...NOT_READ, ["nothing in it", ""], ["null", null], ["a space before it", " example.org"], ["a tab after it", "example.org\t"]] as [string, string | null, string[]?][])(
+    "is not read with %s: such a company of the CRM is passed over", async (_what, address, others = []) => {
+      for (const reviewed of ["example.org", ...others]) {
+        const alone = holding({ ...one, domainName: address });
+        activate(alone);
+        await refusal(() => create("Example", reviewed), ABSENT);
+        expect(alone.searchAccounts).toHaveBeenCalledTimes(1);
+        expectWrites(alone, {});
+        const beside = holding({ ...one, id: "9", domainName: address }, { ...one, domainName: reviewed }, { ...one, id: "10", domainName: address });
+        activate(beside);
+        await expectWritten(beside, create("Example", reviewed));
+      }
     });
 
   it("is read without the white space around it in the item, as every text of an item", async () => {
