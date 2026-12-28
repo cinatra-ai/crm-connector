@@ -11,7 +11,7 @@ vi.mock("../integration/register-object-types", () => ({
 import { registerCrmConnectorPrimitives } from "../mcp/module";
 
 // cinatra#4515: a registration states whether its tool acts outward on a
-// person's behalf. `outward: {}` states that it does, `outward: "none"` that it
+// person's behalf. an object states that it does, `outward: "none"` that it
 // does not (it only reads, or changes only this instance's own records), and no
 // field states nothing. This test pins what every tool of this connector
 // registers, so a new tool, or a changed statement, shows up here.
@@ -32,6 +32,12 @@ describe("what each CRM tool states about acting outward (cinatra#4515)", () => 
     return "outward" in config ? config.outward : UNSTATED;
   }
 
+  // The item and its version, and the argument that receives its text: no value from a row of the card.
+  const RECORD_WRITE = {
+    subject: { artifactId: "artifactId", representationRevisionId: "representationRevisionId" },
+    bind: { revisionText: "recordJson" },
+  };
+
   const READ_TOOLS = [
     "crm_contact_search",
     "crm_contact_get",
@@ -43,20 +49,20 @@ describe("what each CRM tool states about acting outward (cinatra#4515)", () => 
     "crm_list_members_get",
   ];
 
-  it("states exactly: none on the eight read tools, nothing on the seven that write", () => {
+  it("states exactly: none on the eight read tools, the reviewed item on the four record writes, nothing on the three list writes", () => {
     const stated = Object.fromEntries(
       [...registeredConfigs()].map(([name, config]) => [name, statement(config)]),
     );
-    expect(stated).toEqual({
+    expect(stated).toStrictEqual({
       crm_contact_search: "none",
       crm_contact_get: "none",
-      crm_contact_create: UNSTATED,
-      crm_contact_update: UNSTATED,
+      crm_contact_create: RECORD_WRITE,
+      crm_contact_update: RECORD_WRITE,
       crm_contact_find_by_email: "none",
       crm_account_search: "none",
       crm_account_get: "none",
-      crm_account_create: UNSTATED,
-      crm_account_update: UNSTATED,
+      crm_account_create: RECORD_WRITE,
+      crm_account_update: RECORD_WRITE,
       crm_list_search: "none",
       crm_list_get: "none",
       crm_list_create: UNSTATED,
