@@ -41,10 +41,12 @@ const ASCII_HOST = /^(?:[a-z0-9-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$/;
  * scheme, "www.", port, path, query and fragment. Two addresses with the same result name the same host.
  * Empty when it is no web address; the caller then refuses. Without a scheme, a text with an "@" may be an email
  * address ("ada.example?x@example.com" is one), so it is no web address.
+ * Neither is a text with white space inside: it may hold more than one address.
  */
 function companyHost(address: string | null | undefined): string {
-  const [, scheme, written = ""] = /^([a-z][a-z0-9+.-]*:\/\/)?([^/?#:]*)(?::\d*)?(?:[/?#]|$)/i.exec((address ?? "").trim()) ?? [];
-  if (!scheme && address?.includes("@")) return "";
+  const text = (address ?? "").trim();
+  const [, scheme, written = ""] = /^([a-z][a-z0-9+.-]*:\/\/)?([^/?#:]*)(?::\d*)?(?:[/?#]|$)/i.exec(text) ?? [];
+  if (/\s/.test(text) || (!scheme && /[@\uff20]/.test(text))) return "";
   // Of the ASCII signs, a host name has letters, digits, dots and hyphens only.
   if (/[^A-Za-z0-9.\-\u{80}-\u{10ffff}]/u.test(written)) return "";
   const host = domainToASCII(written).replace(/^www\./, "");

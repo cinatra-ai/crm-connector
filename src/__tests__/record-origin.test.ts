@@ -327,7 +327,9 @@ describe("a new contact whose company is named without its CRM ID", () => {
     // Neither a placeholder nor an IP address names a company, in whatever form it is written.
     ...["n/a", "n.a", "unknown", "-", "123", "1.2", "0x7f.1", "1.0x7f", "https://1.2/x", "[2001:db8::1]", "１２３", "a%2eb", "ada@example.org", "exa mple.org",
       // An email address may have a host-like start and one of these signs before its "@".
-      "ada.example?x@example.com", "ada.example#x@example.com", "ada.example/x@example.com", " www.ada.example?@example.com ", "example..org", ".org", "www.org", "https://https://example.org",
+      "ada.example?x@example.com", "ada.example#x@example.com", "ada.example/x@example.com", " www.ada.example?@example.com ", "ada.example?x＠example.com",
+      // More than one address in the field.
+      "example.org/ or other.org", "https://example.org/ https://other.org/", "example.org?\tother.org", "example..org", ".org", "www.org", "https://https://example.org",
       ...BAD_HOSTS]
       .map((text): [string, string, string, object[], RegExp] => [`both hold ${text}`, "Example", text, [{ ...one, domainName: text }], /has no valid web address/]),
     ["two companies are the same", "Example", "example.org", [one, { ...one, id: "9" }], /several companies in the CRM share/],
