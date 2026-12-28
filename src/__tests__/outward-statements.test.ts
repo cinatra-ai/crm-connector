@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 // Only the registrations are read here, so the handlers' collaborators are
-// replaced by empty stand-ins, as in pointer-write-repair.test.ts.
+// replaced by empty stand-ins.
 vi.mock("../facade", () => ({ crmFacade: {} }));
 vi.mock("../integration/register-object-types", () => ({
   registerCrmObjectTypes: vi.fn(),

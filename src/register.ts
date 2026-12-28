@@ -12,25 +12,20 @@
 //     PROBE runs this register against an inert recorder but with REAL
 //     capability READS — an eager call here would mutate live registries
 //     mid-probe).
-//   - `crm-pointer-writer`: the host's crm-pointer-repair job writes CRM
-//     pointer rows through this impl. The impl owns the
-//     register-types-before-write ordering (the objects_save classifier
-//     fast-path) via the shared pointer-writer core.
 //
 // Transport-DI deps binding (cinatra#172 Stage H1): this entry ALSO binds the
 // connector's host-deps slot (`./deps`) by adapting the GRANTED
-// `ctx.authSession` + `ctx.jobs` ports — the find-contact "use server" action
-// and the MCP pointer-repair enqueue resolve them via `getCrmDeps()` from
-// separately-compiled bundles (server actions cannot close over ctx). Both
+// `ctx.authSession` port and the capability registry — the find-contact "use
+// server" action and the MCP tools resolve them via `getCrmDeps()` from
+// separately-compiled bundles (server actions cannot close over ctx). The
 // adapters are LAZY closures (no port is touched at registration time —
 // registration-only, no I/O), and the binding is PROBE-GATED: only a REAL
-// activation may (re)bind the process-global slot, because the hot-update
-// probe's `ctx.jobs` is a no-op that would silently drop pointer-repair
-// durability if captured (see the binding-site comment in register()).
+// activation may (re)bind the process-global slot (see the binding-site comment
+// in register()).
 //
 // HOST-PEER HYGIENE (host-peer-value-import ban): this serverEntry graph
 // imports the SDK TYPE-ONLY and reaches only the dependency-light leaf
-// modules (object-type-definitions / pointer-writer-core / deps). The objects provider arrives as a VALUE through
+// modules (object-type-definitions / deps). The objects provider arrives as a VALUE through
 // the `@cinatra-ai/host:objects-integration` host service in the capability
 // registry; the chosen CRM provider arrives through `ctx.capabilities` — never
 // via an SDK value import.
@@ -42,11 +37,6 @@ import type {
 } from "@cinatra-ai/sdk-extensions";
 import { connectChosenCrm, registerCrmConnector } from "./deps";
 import { CRM_OBJECT_TYPE_DEFINITIONS } from "./integration/object-type-definitions";
-import {
-  buildPointerActorFromIds,
-  writeCrmPointerWith,
-  type CrmPointerPayload,
-} from "./integration/pointer-writer-core";
 
 const PACKAGE_NAME = "@cinatra-ai/crm-connector";
 
@@ -67,57 +57,34 @@ export function register(ctx: ExtensionHostContext): void {
     }
   };
 
+  const objectTypeRegistrarImpl = { registerObjectTypes };
   ctx.capabilities.registerProvider("object-type-registrar", {
     packageName: PACKAGE_NAME,
-    impl: { registerObjectTypes },
-  });
-
-  const pointerWriterImpl = {
-    writePointer: async (payload: CrmPointerPayload) => {
-      const provider = objectsProvider();
-      if (!provider) {
-        throw new Error(`${PACKAGE_NAME}: host objects surface is not wired`);
-      }
-      await writeCrmPointerWith(
-        provider,
-        payload,
-        buildPointerActorFromIds({
-          orgId: payload.orgId ?? null,
-          userId: payload.userId ?? null,
-        }),
-      );
-    },
-  };
-  ctx.capabilities.registerProvider("crm-pointer-writer", {
-    packageName: PACKAGE_NAME,
-    impl: pointerWriterImpl,
+    impl: objectTypeRegistrarImpl,
   });
 
   // Host-deps slot binding (cinatra#172 Stage H1) — REAL activations only,
   // never the hot-update PROBE. The probe contract (extension-host-context.ts
   // createExtensionProbeHostContext): registration sinks are INERT recorders
-  // while capability READS stay REAL, and `ctx.jobs.enqueue` is a probe no-op.
-  // The deps slot is PROCESS-GLOBAL (`Symbol.for` on globalThis, shared with
-  // the live digest's separately-compiled callers), so binding it from a probe
-  // ctx would capture the probe's no-op jobs port — the pointer-repair enqueue
-  // would silently drop durability, and an aborted probe would leave the
-  // poisoned binding behind (the old digest's register is not re-run on probe
+  // while capability READS stay REAL. The deps slot is PROCESS-GLOBAL
+  // (`Symbol.for` on globalThis, shared with the live digest's
+  // separately-compiled callers), so an aborted probe would leave its own
+  // binding behind (the old digest's register is not re-run on probe
   // rejection). Detection rides the documented contract itself: the provider
   // instance registered ABOVE is visible to `resolveProviders` iff the
   // registration sink was the REAL registry (the registry stores providers
   // by reference; the probe recorder swallows them) — so bind iff OUR
-  // `pointerWriterImpl` instance is live. A probe therefore leaves any existing
+  // `objectTypeRegistrarImpl` instance is live. A probe therefore leaves any existing
   // live binding untouched, and the new digest's REAL activation (after the
   // probe passes and the old digest is torn down) re-binds fresh resolvers.
   // The adapter closures still defer every port access to call time
-  // (registration-only: no `ctx.authSession` / `ctx.jobs` read happens here).
+  // (registration-only: no `ctx.authSession` read happens here).
   const liveRegistered = ctx.capabilities
-    .resolveProviders("crm-pointer-writer")
-    .some((provider) => provider.impl === pointerWriterImpl);
+    .resolveProviders("object-type-registrar")
+    .some((provider) => provider.impl === objectTypeRegistrarImpl);
   if (liveRegistered) {
     registerCrmConnector({
       getActor: () => ctx.authSession.getActor(),
-      enqueueJob: (jobName, payload, opts) => ctx.jobs.enqueue(jobName, payload, opts),
       connectChosenCrm: (members) => connectChosenCrm(ctx.capabilities, members),
     });
   }

@@ -2,8 +2,7 @@ import "server-only";
 
 import type { CrmContact, CrmAccount, CrmList, CrmListMembership } from "./contract";
 import { connectBoundCrm } from "./deps";
-import type { CrmOrigin } from "./integration/pointer-writer-core";
-import { copyRecord, numberFor, readRecordId, recordId, searchLists, withCopiedInput, wrapRecord } from "./record-id";
+import { numberFor, readRecordId, recordId, searchLists, withCopiedInput, wrapRecord } from "./record-id";
 
 async function connection(...ids: string[]) {
   const records = ids.map(readRecordId);
@@ -18,16 +17,6 @@ function withoutId<T extends object>(fields: T & { id?: unknown }): T {
 
 type ContactFields = Omit<CrmContact, "id" | "cinatraObjectId">;
 type AccountFields = Omit<CrmAccount, "id" | "cinatraObjectId">;
-type PointerWriter<T> = (record: T, origin: CrmOrigin) => Promise<void>;
-
-async function written<T extends CrmContact | CrmAccount>(returned: T, origin: CrmOrigin, store?: PointerWriter<T>) {
-  const record = copyRecord(returned);
-  // A malformed related id must not prevent storing the record itself.
-  const id = recordId(origin, record.id);
-  if (store) await store(record, origin);
-  return wrapRecord(origin, record, id);
-}
-
 async function connectionForContact<T extends { accountId?: string | null }>(
   input: T,
   ...ids: string[]
@@ -41,25 +30,6 @@ async function connectionForContact<T extends { accountId?: string | null }>(
   if (account) fields.accountId = numberFor(call.origin, account);
   return { ...call, fields };
 }
-
-export const crmWrites = {
-  createContact: withCopiedInput(async (input: ContactFields, store?: PointerWriter<CrmContact>) => {
-    const { crm, origin, fields } = await connectionForContact(input);
-    return written(await crm.createContact(fields), origin, store);
-  }),
-  updateContact: withCopiedInput(async (input: { id: string; patch: Partial<ContactFields> }, store?: PointerWriter<CrmContact>) => {
-    const { crm, origin, numbers: [id], fields: patch } = await connectionForContact(input.patch, input.id);
-    return written(await crm.updateContact({ id, patch }), origin, store);
-  }),
-  createAccount: withCopiedInput(async (input: AccountFields, store?: PointerWriter<CrmAccount>) => {
-    const { crm, origin } = await connection();
-    return written(await crm.createAccount(withoutId(input)), origin, store);
-  }),
-  updateAccount: withCopiedInput(async (input: { id: string; patch: Partial<AccountFields> }, store?: PointerWriter<CrmAccount>) => {
-    const { crm, origin, numbers: [id] } = await connection(input.id);
-    return written(await crm.updateAccount({ id, patch: withoutId(input.patch) }), origin, store);
-  }),
-};
 
 async function membership(method: "addListMember" | "removeListMember", input: CrmListMembership) {
   const { crm, numbers: [listId, objectId] } = await connection(input.listId, input.objectId);
@@ -78,10 +48,14 @@ export const crmFacade = {
       const record = await crm.getContact({ id });
       return record === null ? null : wrapRecord(origin, record);
     }),
-    create: (input: ContactFields, _instanceId?: string) =>
-      crmWrites.createContact(input),
-    update: (input: { id: string; patch: Partial<ContactFields> }, _instanceId?: string) =>
-      crmWrites.updateContact(input),
+    create: withCopiedInput(async (input: ContactFields, _instanceId?: string) => {
+      const { crm, origin, fields } = await connectionForContact(input);
+      return wrapRecord(origin, await crm.createContact(fields));
+    }),
+    update: withCopiedInput(async (input: { id: string; patch: Partial<ContactFields> }, _instanceId?: string) => {
+      const { crm, origin, numbers: [id], fields: patch } = await connectionForContact(input.patch, input.id);
+      return wrapRecord(origin, await crm.updateContact({ id, patch }));
+    }),
     findByEmail: withCopiedInput(async (input: { email: string }, _instanceId?: string) => {
       const { crm, origin } = await connection();
       const record = await crm.findContactByEmail({ email: input.email });
@@ -99,10 +73,14 @@ export const crmFacade = {
       const record = await crm.getAccount({ id });
       return record === null ? null : wrapRecord(origin, record);
     }),
-    create: (input: AccountFields, _instanceId?: string) =>
-      crmWrites.createAccount(input),
-    update: (input: { id: string; patch: Partial<AccountFields> }, _instanceId?: string) =>
-      crmWrites.updateAccount(input),
+    create: withCopiedInput(async (input: AccountFields, _instanceId?: string) => {
+      const { crm, origin } = await connection();
+      return wrapRecord(origin, await crm.createAccount(withoutId(input)));
+    }),
+    update: withCopiedInput(async (input: { id: string; patch: Partial<AccountFields> }, _instanceId?: string) => {
+      const { crm, origin, numbers: [id] } = await connection(input.id);
+      return wrapRecord(origin, await crm.updateAccount({ id, patch: withoutId(input.patch) }));
+    }),
   },
   list: {
     search: withCopiedInput(async (input: { query: string; objectType?: "contact" | "account" }, _instanceId?: string) => {

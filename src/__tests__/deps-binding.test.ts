@@ -1,12 +1,12 @@
 // Host-deps slot binding — cinatra#172 Stage H1 (slot-timing hardening).
 //
 // The P1 ctx-port adoption: register(ctx) adapts the GRANTED `ctx.authSession`
-// + `ctx.jobs` host ports into the connector's globalThis deps slot. These
+// host port into the connector's globalThis deps slot. These
 // tests pin the slot-timing properties every deps slot must hold:
 //
 //   1. register(ctx) POPULATES the slot before any separately-compiled
-//      consumer (the find-contact "use server" action, the MCP pointer-repair
-//      enqueue) resolves it — and the adapters defer every ctx port access to
+//      consumer (the find-contact "use server" action, the MCP tools)
+//      resolves it — and the adapters defer every ctx port access to
 //      call time (registration touches no port).
 //   2. An UNREGISTERED slot fails LOUD with a message naming the package and
 //      the missing registration step (never a silent fallback).
@@ -17,9 +17,8 @@
 //      contract in the host's createExtensionProbeHostContext), so the
 //      provider instance register(ctx) just registered is NOT visible to
 //      resolveProviders — register(ctx) must leave the process-global slot
-//      alone (a probe `ctx.jobs.enqueue` is a no-op; capturing it would
-//      silently drop pointer-repair durability, and an aborted probe never
-//      re-runs the live digest's register to heal the binding).
+//      alone (an aborted probe never re-runs the live digest's register to
+//      heal the binding).
 //
 // Plus the consumer-side contract: the find-contact action's actor gate maps
 // `getActor() === null` to its typed "Not authenticated." envelope WITHOUT
@@ -58,8 +57,6 @@ function makeCtx(mode: "real" | "probe", liveRegistry?: Map<string, ProviderReco
     organizationId: "org-1",
     orgRole: "member",
   }));
-  const enqueueMock = vi.fn(async () => ({ id: "job-1" }));
-  const probeEnqueueNoop = vi.fn(async () => ({ id: "probe-noop" }));
   let authSessionPortReads = 0;
   let jobsPortReads = 0;
   const ctx = {
@@ -81,18 +78,13 @@ function makeCtx(mode: "real" | "probe", liveRegistry?: Map<string, ProviderReco
     },
     get jobs() {
       jobsPortReads += 1;
-      return {
-        enqueue: mode === "probe" ? probeEnqueueNoop : enqueueMock,
-        registerWorker: vi.fn(),
-      };
+      return { enqueue: vi.fn(), registerWorker: vi.fn() };
     },
   };
   return {
     ctx: ctx as unknown as ExtensionHostContext,
     registry,
     getActorMock,
-    enqueueMock,
-    probeEnqueueNoop,
     portReads: () => ({ authSession: authSessionPortReads, jobs: jobsPortReads }),
   };
 }
@@ -110,13 +102,13 @@ beforeEach(() => {
 
 describe("register(ctx) — host-deps slot binding (cinatra#172 Stage H1)", () => {
   it("binds the slot at REAL activation WITHOUT touching the grant-gated ports (lazy adapters)", async () => {
-    const { ctx, getActorMock, enqueueMock, portReads } = makeCtx("real");
+    const { ctx, getActorMock, portReads } = makeCtx("real");
     register(ctx);
-    // Registration-only: neither `ctx.authSession` nor `ctx.jobs` was read —
-    // the hot-update probe and prod-boot arming both rely on this.
+    // Registration-only: no port was read — the hot-update probe and
+    // prod-boot arming both rely on this.
     expect(portReads()).toEqual({ authSession: 0, jobs: 0 });
 
-    // Call time: the adapters forward to the live ports.
+    // Call time: the adapter forwards to the live port.
     await expect(getCrmDeps().getActor()).resolves.toEqual({
       userId: "user-1",
       organizationId: "org-1",
@@ -124,25 +116,14 @@ describe("register(ctx) — host-deps slot binding (cinatra#172 Stage H1)", () =
     });
     expect(getActorMock).toHaveBeenCalledOnce();
 
-    await expect(
-      getCrmDeps().enqueueJob(
-        "crm-pointer-repair",
-        { type: "account", externalId: "a-1", name: "Acme" },
-        { attempts: 5 },
-      ),
-    ).resolves.toEqual({ id: "job-1" });
-    expect(enqueueMock).toHaveBeenCalledWith(
-      "crm-pointer-repair",
-      { type: "account", externalId: "a-1", name: "Acme" },
-      { attempts: 5 },
-    );
     expect(portReads().authSession).toBeGreaterThan(0);
-    expect(portReads().jobs).toBeGreaterThan(0);
+    // The connector queues nothing, and package.json does not ask for the port.
+    expect(portReads().jobs).toBe(0);
   });
 
   it("a REAL re-activation REPLACES a pre-bound slot (always-bind — hot-update digest swaps re-bind fresh resolvers)", async () => {
     const sentinel = vi.fn(async () => null);
-    registerCrmConnector({ getActor: sentinel, enqueueJob: vi.fn(), connectChosenCrm: vi.fn() });
+    registerCrmConnector({ getActor: sentinel, connectChosenCrm: vi.fn() });
     const { ctx, getActorMock } = makeCtx("real");
     register(ctx);
     await getCrmDeps().getActor();
@@ -161,26 +142,26 @@ describe("register(ctx) — host-deps slot binding (cinatra#172 Stage H1)", () =
   it("the hot-update PROBE does NOT bind an empty slot (inert registration sink => our impl never live-visible)", () => {
     const { ctx } = makeCtx("probe");
     register(ctx);
-    // The slot must still be unregistered: a probe binding would capture the
-    // probe's no-op jobs port into the process-global slot.
+    // The slot must still be unregistered: a probe binding would put the
+    // probe's ports into the process-global slot.
     expect(() => getCrmDeps()).toThrow(/host runtime deps not registered/);
   });
 
-  it("the hot-update PROBE leaves an existing LIVE binding untouched (aborted probes must not poison durability)", async () => {
+  it("the hot-update PROBE leaves an existing LIVE binding untouched (aborted probes must not replace it)", async () => {
     // The live digest's binding (a real activation happened earlier).
     const live = makeCtx("real");
     register(live.ctx);
 
     // A NEW digest's probe runs in the same process: its recorder swallows the
     // new registrations, resolveProviders still answers with the LIVE digest's
-    // provider instances (reads stay real), and its ctx.jobs is a no-op.
+    // provider instances (reads stay real).
     const probe = makeCtx("probe", live.registry);
     register(probe.ctx);
 
-    // The slot still forwards to the LIVE ports — not the probe no-op.
-    await getCrmDeps().enqueueJob("crm-pointer-repair", { x: 1 });
-    expect(live.enqueueMock).toHaveBeenCalledWith("crm-pointer-repair", { x: 1 }, undefined);
-    expect(probe.probeEnqueueNoop).not.toHaveBeenCalled();
+    // The slot still forwards to the LIVE ports — not the ports of the probe.
+    await getCrmDeps().getActor();
+    expect(live.getActorMock).toHaveBeenCalledOnce();
+    expect(probe.getActorMock).not.toHaveBeenCalled();
   });
 });
 
@@ -189,7 +170,6 @@ describe("findContactByEmailAction — deps-slot actor gate", () => {
     const connectChosenCrm = vi.fn<() => Promise<CrmConnection>>();
     registerCrmConnector({
       getActor: async () => null,
-      enqueueJob: vi.fn(),
       connectChosenCrm,
     });
     const result = await findContactByEmailAction(formDataWithEmail("a@b.co"));

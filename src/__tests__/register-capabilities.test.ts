@@ -1,8 +1,8 @@
 // serverEntry `register(ctx)` — capability registration tests.
 //
-// The lazy/guarded host-access cutover: the host resolves
-// `object-type-registrar` / `crm-pointer-writer`
-// capability providers instead of value-importing this package. register(ctx)
+// The lazy/guarded host-access cutover: the host resolves the
+// `object-type-registrar` capability provider instead of value-importing
+// this package. register(ctx)
 // must be REGISTRATION-ONLY (no I/O — required-extension-activation arms a
 // prod-boot throw on activation failure), take every host value through the
 // `@cinatra-ai/host:objects-integration` service (host-peer-value-import ban:
@@ -12,6 +12,9 @@
 // cinatra#6463: the CRM is the source of truth. The connector registers no
 // `crm-sync-bootstrap` capability and no object-sync adapter, so nothing
 // fetches full CRM records to copy them into the knowledge graph.
+//
+// cinatra#6464: it saves no entry of a record either, so it registers no
+// `crm-pointer-writer` capability.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -20,7 +23,12 @@ vi.mock("server-only", () => ({}));
 import { _resetCrmDepsForTests, getCrmDeps } from "../deps";
 import { register } from "../register";
 import { CRM_OBJECT_TYPE_DEFINITIONS } from "../integration/object-type-definitions";
-import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
+import { createCrmModule } from "../mcp/module";
+import {
+  _resetObjectsProviderForTests,
+  setObjectsProvider,
+  type ExtensionHostContext,
+} from "@cinatra-ai/sdk-extensions";
 
 type Registered = Map<string, { packageName: string; impl: unknown }[]>;
 
@@ -99,17 +107,14 @@ beforeEach(() => {
 });
 
 describe("register(ctx)", () => {
-  it("registers the two capabilities and is REGISTRATION-ONLY (no registry mutation, no I/O at activation — probe-safe)", () => {
+  it("registers the object types capability alone and is REGISTRATION-ONLY (no registry mutation, no I/O at activation — probe-safe)", () => {
     const provider = makeObjectsProvider();
     const { ctx, registered } = makeCtx({
       getObjectsProvider: () => provider,
     });
     register(ctx);
 
-    expect([...registered.keys()].sort()).toEqual([
-      "crm-pointer-writer",
-      "object-type-registrar",
-    ]);
+    expect([...registered.keys()].sort()).toEqual(["object-type-registrar"]);
     // Probe-safety contract: the hot-update probe runs register(ctx) with
     // inert registration sinks but REAL capability reads — register(ctx) must
     // therefore NOT touch the live objects surface at activation.
@@ -132,19 +137,15 @@ describe("register(ctx)", () => {
     expect(provider.registerObjectType).toHaveBeenCalledTimes(CRM_OBJECT_TYPE_DEFINITIONS.length);
   });
 
-  it("registers no CRM-to-graph copy: no crm-sync-bootstrap capability, and no impl registers a sync adapter or reads a CRM record into the graph (cinatra#6463)", async () => {
+  it("registers no CRM-to-graph copy: no crm-sync-bootstrap capability, and no impl registers a sync adapter or reads a CRM record into the graph (cinatra#6463)", () => {
     const provider = makeObjectsProvider();
     const crm = fullCrmImpl();
     const { ctx, registered } = makeCtx({ getObjectsProvider: () => provider }, chosenCrm(crm));
     register(ctx);
     expect(registered.has("crm-sync-bootstrap")).toBe(false);
 
-    // Invoke every member of every registered impl the way the host does.
+    // Invoke the registered impl the way the host does.
     (registered.get("object-type-registrar")?.[0]?.impl as { registerObjectTypes(): void }).registerObjectTypes();
-    await (registered.get("crm-pointer-writer")?.[0]?.impl as {
-      writePointer(p: unknown): Promise<void>;
-    }).writePointer({ type: "contact", externalId: "tw-1", name: "Ada", providerId: "@example/crm-provider-one", workspaceId: "ws-1", orgId: "org-1", userId: "user-1" });
-
     expect(provider.registerSyncAdapter).not.toHaveBeenCalled();
     expect(provider.addGraphitiEpisodeForObject).not.toHaveBeenCalled();
     expect(crm.getContact).not.toHaveBeenCalled();
@@ -155,75 +156,34 @@ describe("register(ctx)", () => {
     const { ctx, registered } = makeCtx(null);
     expect(() => register(ctx)).not.toThrow();
     // Capabilities still registered (they degrade per call); eager calls no-op.
-    expect([...registered.keys()].sort()).toEqual([
-      "crm-pointer-writer",
-      "object-type-registrar",
-    ]);
+    expect([...registered.keys()].sort()).toEqual(["object-type-registrar"]);
   });
 
-  it("binds only on real activation when the pointer writer becomes visible", () => {
+  it("binds only on real activation when its own registrar becomes visible", () => {
     const { ctx, registered } = makeCtx(null);
-    registered.set("crm-pointer-writer", [{ packageName: "@cinatra-ai/crm-connector", impl: {} }]);
+    registered.set("object-type-registrar", [{ packageName: "@cinatra-ai/crm-connector", impl: {} }]);
     const resolve = vi.spyOn(ctx.capabilities, "resolveProviders");
     const sink = vi.spyOn(ctx.capabilities, "registerProvider").mockImplementation(() => {});
     register(ctx);
-    expect(resolve).toHaveBeenCalledWith("crm-pointer-writer");
+    expect(resolve).toHaveBeenCalledWith("object-type-registrar");
     expect(() => getCrmDeps()).toThrow(/host runtime deps not registered/);
 
     sink.mockRestore();
     register(ctx);
-    expect(registered.get("crm-pointer-writer")).toHaveLength(2);
+    expect(registered.get("object-type-registrar")).toHaveLength(2);
     expect(registered.has("crm-list-reader")).toBe(false);
     expect(getCrmDeps().connectChosenCrm).toBeTypeOf("function");
   });
+});
 
-  it("the pointer-writer impl registers types before saving and mints the synthetic member actor", async () => {
+describe("createCrmModule (cinatra#6463)", () => {
+  it("registers the object types and no object-sync adapter: nothing copies CRM records into the knowledge graph", () => {
     const provider = makeObjectsProvider();
-    const calls: string[] = [];
-    provider.registerObjectType.mockImplementation(() => calls.push("registerType"));
-    provider.saveObject.mockImplementation(async (req: unknown) => {
-      calls.push("save");
-      const r = req as { typeHint: string; actor: Record<string, unknown>; rawData: unknown };
-      expect(r.typeHint).toBe("@cinatra-ai/entity-contacts:contact");
-      expect(r.rawData).toEqual({
-        type: "contact",
-        external_id: "tw-9",
-        external_source: "@example/crm-provider-one",
-        external_workspace: "ws-1",
-        name: "Ada",
-      });
-      expect(r.actor.orgId).toBe("org-1");
-      expect(r.actor.organizationId).toBe("org-1");
-      expect(r.actor.userId).toBe("user-1");
-      expect(r.actor.roles).toEqual(["member"]);
-      return {
-        objectId: "obj-2",
-        type: r.typeHint,
-        isNew: true,
-        wasMerged: false,
-        confidence: 1,
-        changeSetId: "cs-2",
-      };
-    });
-    const { ctx, registered } = makeCtx({
-      getObjectsProvider: () => provider,
-    });
-    register(ctx);
-    const writer = registered.get("crm-pointer-writer")?.[0]?.impl as {
-      writePointer(p: unknown): Promise<void>;
-    };
-    await writer.writePointer({
-      type: "contact",
-      externalId: "tw-9",
-      name: "Ada",
-      providerId: "@example/crm-provider-one",
-      workspaceId: "ws-1",
-      orgId: "org-1",
-      userId: "user-1",
-    });
-    expect(calls.filter((c) => c === "registerType").length).toBe(
-      CRM_OBJECT_TYPE_DEFINITIONS.length, // register-types-before-write, owned by the impl
-    );
-    expect(calls[calls.length - 1]).toBe("save");
+    _resetObjectsProviderForTests();
+    setObjectsProvider(provider);
+    expect(typeof createCrmModule().registerCapabilities).toBe("function");
+    expect(provider.registerObjectType).toHaveBeenCalledTimes(CRM_OBJECT_TYPE_DEFINITIONS.length);
+    expect(provider.registerSyncAdapter).not.toHaveBeenCalled();
+    _resetObjectsProviderForTests();
   });
 });
