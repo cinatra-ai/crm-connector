@@ -1,5 +1,7 @@
 import "server-only";
 
+import { z } from "zod";
+
 import type { CrmContact, CrmAccount, CrmList, CrmListMembership } from "./contract";
 import { connectBoundCrm } from "./deps";
 import { numberFor, readRecordId, recordId, searchLists, withCopiedInput, wrapRecord } from "./record-id";
@@ -107,3 +109,56 @@ export const crmFacade = {
     memberRemove: withCopiedInput((input: CrmListMembership, _instanceId?: string) => membership("removeListMember", input)),
   },
 };
+
+/**
+ * The one form of a web address that is read, over the whole value: a host name of ASCII letters, digits, hyphens and dots whose last
+ * part is two or more letters and nothing else, with or without http(s):// before it and one "/" after it. Any other value is not
+ * read: no path, port, query or "@", and no encoded end ("xn--...").
+ */
+const WEB_ADDRESS = /^(?:https?:\/\/)?(?:www\.)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})\/?$/i;
+
+/** The host name by which companies are compared, for the item and for the CRM alike. Empty when the value is not read. */
+function hostOf(address: string | null): string {
+  return WEB_ADDRESS.exec(address ?? "")?.[1]?.toLowerCase() ?? "";
+}
+
+/** The most companies one lookup reads. A longer answer may hide a second match, so it is refused. */
+const COMPANY_LOOKUP_LIMIT = 200;
+
+/**
+ * The one form of an answer that a lookup reads. A company without the field for its web address makes the answer unreadable:
+ * the address may have been lost on the way, and the company would be passed over as a second match.
+ */
+const FOUND_COMPANIES = z.array(z.object({ id: z.string(), name: z.string().nullish(), domainName: z.string().nullable() }));
+
+/**
+ * The ID of the ONE company in the CRM with this web address (`hostOf`), which must have this name.
+ * White space at the ends of a name does not count, as in every text the connector reads from an item.
+ * It is a resolution, never a choice: names are not made alike, and any doubt is refused.
+ * It sees the companies the CRM returns for the name; another one that the CRM's own search leaves out is not seen.
+ */
+async function findCompany(company: { name: string; domainName: string }): Promise<string> {
+  // Fixed words only: a name or an address of the item or the CRM may hold a password or a signed query.
+  const refuse = (reason: string): never => {
+    throw new Error(`The company of this contact ${reason}, so nothing was written.`);
+  };
+  const host = hostOf(company.domainName) || refuse("has no valid web address");
+  let found: z.infer<typeof FOUND_COMPANIES>;
+  try {
+    found = FOUND_COMPANIES.parse(await crmFacade.account.search({ query: company.name, limit: COMPANY_LOOKUP_LIMIT }));
+  } catch {
+    // The text of this error may hold connection details or another record's data, so it goes nowhere.
+    return refuse("could not be looked up in the CRM");
+  }
+  if (found.length >= COMPANY_LOOKUP_LIMIT) refuse("has a name that too many companies in the CRM share");
+  const same = found.filter((one) => hostOf(one.domainName) === host);
+  if (same.length === 0) refuse("is not in the CRM");
+  if (same.length > 1) refuse("has a web address that several companies in the CRM share");
+  if (same[0]!.name?.trim() !== company.name) refuse("has another name in the CRM");
+  return same[0]!.id;
+}
+
+/** Creates a contact whose company is named but not known by its CRM ID. From the lookup on it is a contact with that ID. */
+export async function createContactOfCompany(input: ContactFields, company: { name: string; domainName: string }) {
+  return crmFacade.contact.create({ ...input, accountId: await findCompany(company) });
+}
