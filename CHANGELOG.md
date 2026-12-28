@@ -17,6 +17,7 @@ project's merged pull request and release-tag history.
 ## Unreleased
 
 - The four writes of a contact and an account state that they act outward. A call for a reviewed item takes every value from the released version of the item, also the ID of an existing record and the company of a contact (0.1.7).
+- A new contact whose item names its company without a CRM ID goes to the one company in the CRM with that name and web address. With none or several, nothing is written.
 
 - fix(test): crm-contact-finder asserts the real extension import paths (../components/ui + @cinatra-ai/sdk-ui) (#1)
 - ci: adopt source-leak-gate (#2)
