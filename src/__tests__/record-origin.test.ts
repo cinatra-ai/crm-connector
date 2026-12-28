@@ -267,6 +267,8 @@ describe("a new contact whose company is named without its CRM ID", () => {
     ["example.org", "https://www.example.org/"],
     ["https://WWW.Example.org:8443/about?x=1#team", "example.org"],
     ["http://example.org", "https://EXAMPLE.ORG/en"],
+    ["www.example.org?a", "Example.org#b"],
+    ["münchen.example", "https://xn--mnchen-3ya.example"],
   ])("compares the host alone: %s is %s", async (reviewed, held) => {
     const crm = holding({ id: "8", name: " EXAMPLE ", domainName: held });
     activate(crm);
@@ -281,8 +283,10 @@ describe("a new contact whose company is named without its CRM ID", () => {
     ["only the web address is the same", "Example", "example.org", [{ ...one, name: "Example Labs" }], /is not in the CRM/],
     ["the CRM holds a subdomain", "Example", "example.org", [{ ...one, domainName: "shop.example.org" }], /is not in the CRM/],
     ["neither has a valid web address", "Example", "http://", [{ ...one, domainName: "http://" }], /has no valid web address/],
-    ["both hold a text that is no web address", "Example", "n/a", [{ ...one, domainName: "n/a" }], /has no valid web address/],
     ["both web addresses are broken", "Example", "http:/one.org", [{ ...one, domainName: "http:/two.org" }], /has no valid web address/],
+    // Neither a placeholder nor an IP address names a company, in whatever form it is written.
+    ...["n/a", "n.a", "unknown", "-", "123", "1.2", "0x7f.1", "1.0x7f", "192.0.2.7", "https://192.0.2.7/x", "[2001:db8::1]", "１２３", "a%2eb", "ada@example.org", "exa mple.org", "example..org", ".org", "www.org", "https://https://example.org"]
+      .map((text): [string, string, string, object[], RegExp] => [`both hold ${text}`, "Example", text, [{ ...one, domainName: text }], /has no valid web address/]),
     ["two companies are the same", "Example", "example.org", [one, { ...one, id: "9" }], /is in the CRM 2 times/],
     ["the answer may be cut off", "Example", "example.org", [one, ...Array.from({ length: 199 }, (_, i) => ({ id: `x${i}`, name: `Example ${i}` }))], /too many companies/],
     ["the company has no usable ID", "Example", "example.org", [{ ...one, id: "" }], /no usable ID/],
@@ -296,10 +300,18 @@ describe("a new contact whose company is named without its CRM ID", () => {
     expect(crm.createContact).not.toHaveBeenCalled();
   });
 
-  it("writes nothing when the CRM cannot be asked", async () => {
-    const crm = provider({ searchAccounts: vi.fn(async () => Promise.reject(new Error("upstream HTTP 503"))) });
+  it("writes nothing when the CRM cannot be asked, and keeps the CRM's own error text to itself", async () => {
+    const secret = Object.assign(new Error("connect https://key:pass@crm.example failed for bob@example.org"), { code: "ECONNREFUSED" });
+    const crm = provider({ searchAccounts: vi.fn(async () => Promise.reject(secret)) });
     activate(crm);
-    await expect(call("Example", "example.org")).rejects.toThrow(/"Example".*could not be looked up.*503.*nothing was written/);
+    const logs = [vi.spyOn(process.stderr, "write"), vi.spyOn(process.stdout, "write"), vi.spyOn(console, "error"), vi.spyOn(console, "warn"), vi.spyOn(console, "log")];
+    const failure = await call("Example", "example.org").catch((err: Error) => err);
+    const logged = logs.flatMap((log) => log.mock.calls);
+    logs.forEach((log) => log.mockRestore());
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('The company "Example" (example.org) of this contact could not be looked up in the CRM, so nothing was written.');
+    expect((failure as Error).cause).toBeUndefined();
+    expect(logged).toStrictEqual([]);
     expect(crm.createContact).not.toHaveBeenCalled();
   });
 

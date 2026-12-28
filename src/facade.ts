@@ -31,16 +31,19 @@ async function connectionForContact<T extends { accountId?: string | null }>(
   return { ...call, fields };
 }
 
+/** A host name as it is written: labels of letters, digits and hyphens, the last one of two or more and starting with a letter. An IP address is none. */
+const HOST_NAME = /^(?:[\p{L}\p{M}\p{N}-]+\.)+\p{L}[\p{L}\p{M}\p{N}-]+$/u;
+
 /**
- * A web address as companies are compared by it: the host alone, in lower case, without scheme, "www.", port, path,
- * query and fragment. The search steps of the agents use the same words. Empty when the text holds no host with a dot: two texts like "n/a" are no
- * address, so they never make two companies the same.
+ * A web address as companies are compared by it: the host name alone, in lower case, without scheme, "www.", port,
+ * path, query and fragment. Empty when the text holds no host name. The text is checked as it is written, before
+ * `URL` reads it: `URL` makes "123" the address 0.0.0.123, and two such texts would make two companies the same.
  */
 function companyHost(address: string | null | undefined): string {
-  const text = (address ?? "").trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+  const [, host = ""] = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:www\.)?([^/?#:]*)(?::\d*)?(?:[/?#]|$)/i.exec((address ?? "").trim()) ?? [];
+  if (!HOST_NAME.test(host)) return "";
   try {
-    const host = new URL(`https://${text}`).hostname.replace(/^www\./, "");
-    return host.includes(".") ? host : "";
+    return new URL(`https://${host}`).hostname;
   } catch {
     return "";
   }
@@ -62,8 +65,9 @@ async function theCompany(crm: Awaited<ReturnType<typeof connectBoundCrm>>["crm"
   let found: CrmAccount[];
   try {
     found = await crm.searchAccounts({ query: company.name.trim(), limit: COMPANY_LOOKUP_LIMIT });
-  } catch (err) {
-    return refuse(`could not be looked up in the CRM (${err instanceof Error ? err.message : String(err)})`);
+  } catch {
+    // The provider's own text may hold connection details or another record's data, so it goes nowhere.
+    return refuse("could not be looked up in the CRM");
   }
   if (found.length >= COMPANY_LOOKUP_LIMIT) refuse("has a name that too many companies in the CRM share");
   const same = found.filter((one) => companyName(one.name) === companyName(company.name) && companyHost(one.domainName) === host);
