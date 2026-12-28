@@ -281,12 +281,12 @@ describe("a new contact whose company is named without its CRM ID", () => {
     "org", "example.o", "example.o1", "example.1a", "example.12", "example.org.", "example.-org", "example.org-", "example.o-g",
     "ex_ample.org", "//example.org", "example.org:80a", "example.xn--",
     // Every part that is not compared has to be valid as well.
-    "example.org:65536", "https://example.org:99999999999999999999/x", "https://example.org:-1", "ftp://example.org", "mailto://example.org", "javascript://example.org/x",
+    "example.org:65536", "https://example.org:99999999999999999999/x", "https://example.org:-1", "ftp://example.org", "mailto://example.org", "acme.web://example.org", "acme.web:/example.org", "example.org:", "javascript://example.org/x",
     "-example.org", "example-.org", "a.-b.org", "a.b-.org", "a".repeat(64) + ".org", "example." + "a".repeat(64), ("a".repeat(50) + ".").repeat(5) + "org", "example.org/a\u0000b",
   ];
   it.each([
     ["a.bc", "a.bc"], ["3m.com", "3M.com"], ["a-b.example", "A-B.example"], ["1.2.example", "1.2.example"], ["example。org", "example.org"],
-    ["example.org:65535", "example.org:"], ["example.org:0080", "http://example.org:0"], ["a".repeat(63) + ".org", "a".repeat(63) + ".ORG:443"], ["a--b.org", "a--b.org"],
+    ["example.org:65535", "https://example.org:"], ["example.org:0080", "http://example.org:0"], ["a".repeat(63) + ".org", "a".repeat(63) + ".ORG:443"], ["a--b.org", "a--b.org"],
     ["пример.рф", "xn--e1afmkfd.xn--p1ai"], ["MÜNCHEN.example", "mu\u0308nchen.example"], ["www.münchen.example", "xn--mnchen-3ya.example"],
   ])("takes the host name %s, held as %s", async (reviewed, held) => {
     const crm = holding({ id: "8", name: "Example", domainName: held });
@@ -331,8 +331,8 @@ describe("a new contact whose company is named without its CRM ID", () => {
     // Neither a placeholder nor an IP address names a company, in whatever form it is written.
     ...["n/a", "n.a", "unknown", "-", "123", "1.2", "0x7f.1", "1.0x7f", "https://1.2/x", "[2001:db8::1]", "１２３", "a%2eb", "ada@example.org", "exa mple.org",
       // An email address may have a host-like start and one of these signs before its "@".
-      "ada.example?x@example.com", "ada.example#x@example.com", "ada.example/x@example.com", " www.ada.example?@example.com ", "ada.example?x＠example.com",
-      // More than one address in the field.
+      "ada.example?x@example.com", "ada.example#x@example.com", "ada.example/x@example.com", " www.ada.example?@example.com ", "ada.example?x＠example.com", "ada.example?x\ufe6bexample.com",
+      // White space inside, as between two addresses.
       "example.org/ or other.org", "https://example.org/ https://other.org/", "example.org?\tother.org", "example..org", ".org", "www.org", "https://https://example.org",
       ...BAD_HOSTS]
       .map((text): [string, string, string, object[], RegExp] => [`both hold ${text}`, "Example", text, [{ ...one, domainName: text }], /has no valid web address/]),
@@ -352,7 +352,7 @@ describe("a new contact whose company is named without its CRM ID", () => {
     const crm = holding({ id: "8", name: "Example", domainName: "https://example.org/@example" });
     activate(crm);
     await call("Example", "example.org");
-    expect(crm.createContact).toHaveBeenCalledTimes(1);
+    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada", accountId: "8" }]]);
   });
 
   // A provider's value may throw when it is read. Its own words go nowhere, as those of a failed search.
@@ -404,11 +404,12 @@ describe("a new contact whose company is named without its CRM ID", () => {
   it.each<[string, () => object | void]>([
     ["the member that searches cannot be read", () => Object.defineProperty(holding(one), "searchAccounts", { get: secretText })],
     ["the member that writes cannot be read", () => Object.defineProperty(holding(one), "createContact", { get: secretText })],
-    ["the member can be read only once", () => {
+    ...["searchAccounts", "createContact"].map((member): [string, () => object] => [`${member} can be read only once`, () => {
       let reads = 0;
-      const search = async () => [one];
-      return Object.defineProperty(holding(one), "searchAccounts", { get: () => (reads++ ? secretText() : search) });
-    }],
+      const crm = holding(one);
+      const work = crm[member];
+      return Object.defineProperty(crm, member, { get: () => (reads++ ? secretText() : work) });
+    }]),
     ["the provider cannot name its workspace", () => ({ ...holding(one), describeWorkspace: secretText })],
     ["the workspace has no readable ID", () => ({ ...holding(one), describeWorkspace: async () => Object.defineProperty({}, "workspaceId", { get: secretText }) })],
     ["the chosen provider cannot be read", () => { resolveChosenProvider.mockImplementationOnce(secretText); }],
@@ -419,6 +420,12 @@ describe("a new contact whose company is named without its CRM ID", () => {
     const failure = await call("Example", "example.org").then(() => null, (err: Error) => err);
     expect(failure?.message).toBe("The company of this contact could not be looked up in the CRM, so nothing was written.");
     expect(inspect(failure)).not.toContain("made-up");
+  });
+
+  it("writes as a method of the provider", async () => {
+    const crm = { ...holding(one), createContact: vi.fn(async function (this: unknown) { return { id: this === crm ? "7" : "", name: "Ada" }; }) };
+    activate(crm as never);
+    expect((await call("Example", "example.org")).structuredContent).toEqual({ id: SEVEN, name: "Ada" });
   });
 
   it("does not call a failed write a failed lookup", async () => {

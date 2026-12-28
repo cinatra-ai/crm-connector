@@ -43,14 +43,16 @@ const ASCII_HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|x
  * A web address as companies are compared by it: the ASCII form of its host name as the platform converts it, without
  * scheme, "www.", port, path, query and fragment. Two addresses with the same result name the same host.
  * Empty when it is no web address; the caller then refuses. What is not compared has to be valid too:
- * - the scheme is http or https, and the port is at most 65535;
- * - there is no white space or control sign inside: the text may hold more than one address;
+ * - the scheme is http or https, and the port is at most 65535. A ":" without a number is the end of another scheme;
+ * - there is no white space or control sign inside;
  * - without a scheme there is no "@": the text may be an email address ("ada.example?x@example.com" is one).
  */
 function companyHost(address: string | null | undefined): string {
   const text = (address ?? "").trim();
   const [, scheme, written = "", port] = /^(https?:\/\/)?([^/?#:]*)(?::(\d*))?(?:[/?#]|$)/i.exec(text) ?? [];
-  if (/[\s\p{Cc}]/u.test(text) || Number(port ?? 0) > 65535 || (!scheme && /[@\uff20]/.test(text))) return "";
+  if (/[\s\p{Cc}]/u.test(text) || Number(port ?? 0) > 65535) return "";
+  // The two other signs are wide and small forms of "@".
+  if (!scheme && (port === "" || /[@\uff20\ufe6b]/.test(text))) return "";
   // Of the ASCII signs, a host name has letters, digits, dots and hyphens only.
   if (/[^A-Za-z0-9.\-\u{80}-\u{10ffff}]/u.test(written)) return "";
   const whole = domainToASCII(written);
@@ -73,9 +75,11 @@ async function theCompany(company: { name: string; domainName: string }) {
   };
   const host = companyHost(company.domainName) || refuse("has no valid web address");
   let call: Awaited<ReturnType<typeof connection>>;
+  let createContact: typeof call.crm.createContact;
   let found: { id: string; name: string | undefined; host: string }[];
   try {
     call = await connection();
+    ({ createContact } = call.crm);
     const answer = await call.crm.searchAccounts({ query: company.name.trim(), limit: COMPANY_LOOKUP_LIMIT });
     // Every value of the provider is read here, once.
     found = Array.from(answer, ({ id, name, domainName }) => ({ id, name: name?.trim(), host: companyHost(domainName) }));
@@ -89,14 +93,14 @@ async function theCompany(company: { name: string; domainName: string }) {
   if (same.length > 1) refuse("has a web address that several companies in the CRM share");
   const { id, name } = same[0]!;
   if (name !== company.name.trim()) refuse("has another name in the CRM");
-  return usableId(id) ? { ...call, accountId: id } : refuse("has no usable ID in the CRM");
+  return usableId(id) ? { ...call, createContact, accountId: id } : refuse("has no usable ID in the CRM");
 }
 
 /** Creates a contact whose company is named but not known by its CRM ID. The ID found serves this write only. */
 export const createContactOfCompany = withCopiedInput(
   async (input: ContactFields, company: { name: string; domainName: string }) => {
-    const { crm, origin, accountId } = await theCompany(company);
-    return wrapRecord(origin, await crm.createContact({ ...withoutId(input), accountId }));
+    const { crm, origin, createContact, accountId } = await theCompany(company);
+    return wrapRecord(origin, await createContact.call(crm, { ...withoutId(input), accountId }));
   },
 );
 
