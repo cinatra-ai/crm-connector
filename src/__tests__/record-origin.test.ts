@@ -250,7 +250,7 @@ describe("a new contact whose company is named without its CRM ID", () => {
   it("goes to the one company with this name and this web address", async () => {
     const crm = holding(
       { id: "1", name: "Example", domainName: "example.com" },
-      { id: "2", name: "Example Labs", domainName: "example.org" },
+      { id: "2", name: "Example Labs", domainName: "labs.example.org" },
       { id: "3", name: "Example", domainName: null },
       { id: "8", name: "Example", domainName: "example.org" },
     );
