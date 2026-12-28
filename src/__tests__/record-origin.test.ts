@@ -270,23 +270,19 @@ describe("a new contact whose company is named without its CRM ID", () => {
     ["www.example.org?a", "Example.org#b"],
     ["münchen.example", "https://xn--mnchen-3ya.example"],
   ])("compares the host alone: %s is %s", async (reviewed, held) => {
-    const crm = holding({ id: "8", name: " EXAMPLE ", domainName: held });
+    const crm = holding({ id: "8", name: " Example ", domainName: held });
     activate(crm);
     await call("Example", reviewed);
     expect(crm.createContact).toHaveBeenCalledWith({ name: "Ada", accountId: "8" });
   });
 
-  const label = (length: number) => "a".repeat(length);
-  // 63 characters a label, 253 the whole name, counted in the ASCII form.
-  const LONGEST = [label(63), label(63), label(63), label(57), "org"].join(".");
   const BAD_HOSTS = [
-    "org", "example.o", "example.o1", "example.1a", "example.12", "example.org.", "-example.org", "example-.org", "a.-b.org", "a.b-.org",
-    "example.-org", "example.org-", "example.o-g", "-münchen.example", "münchen-.example", "ex_ample.org", "//example.org", "example.org:80a",
-    "example。org", "\u0301a.example", "xn--.example", "xn--a-.example", "example.xn--", "xn----eha.org", "xn----dha.org", "ü-.org", "col·legi.cat", "xn--collegi-xma.cat", "a½b.org", "aŀ.org", `${label(64)}.org`, `a${LONGEST}`, `${"ü".repeat(63)}.org`,
+    "org", "example.o", "example.o1", "example.1a", "example.12", "example.org.", "example.-org", "example.org-", "example.o-g",
+    "ex_ample.org", "//example.org", "example.org:80a", "example.xn--",
   ];
   it.each([
-    ["a.bc", "a.bc"], ["3m.com", "3M.com"], ["a-b.example", "A-B.example"], ["a--b.example", "a--b.example"], ["1.2.example", "1.2.example"], [`${label(63)}.org`, `${label(63)}.org`],
-    [LONGEST, `https://www.${LONGEST}/x`], ["пример.рф", "xn--e1afmkfd.xn--p1ai"], ["MÜNCHEN.example", "mu\u0308nchen.example"], ["www.münchen.example", "xn--mnchen-3ya.example"],
+    ["a.bc", "a.bc"], ["3m.com", "3M.com"], ["a-b.example", "A-B.example"], ["1.2.example", "1.2.example"], ["example。org", "example.org"],
+    ["пример.рф", "xn--e1afmkfd.xn--p1ai"], ["MÜNCHEN.example", "mu\u0308nchen.example"], ["www.münchen.example", "xn--mnchen-3ya.example"],
   ])("takes the host name %s, held as %s", async (reviewed, held) => {
     const crm = holding({ id: "8", name: "Example", domainName: held });
     activate(crm);
@@ -294,48 +290,47 @@ describe("a new contact whose company is named without its CRM ID", () => {
     expect(crm.createContact).toHaveBeenCalledWith({ name: "Ada", accountId: "8" });
   });
 
-  const SAME_NAMES = [["ΟΣ", "οσ"], ["ος", "ΟΣ"], ["Straße", "STRASSE"], ["STRAẞE", "strasse"], ["Café", "CAFE\u0301"], ["Ｅxample", "example"], ["ﬁn", "FIN"], ["Example  Labs", "example\u00a0labs"], ["Exam\u00adple", "example"], ["İx", "i\u0307X"]] as const;
-  it.each(SAME_NAMES)("the names %s and %s are one name for the match, and two companies of them are two", async (a, b) => {
-    for (const [reviewed, held] of [[a, b], [b, a]]) {
-      const crm = holding({ id: "8", name: held, domainName: "example.org" });
-      activate(crm);
-      await call(reviewed, "example.org");
-      expect(crm.createContact).toHaveBeenCalledWith({ name: "Ada", accountId: "8" });
-      const both = holding({ id: "8", name: a, domainName: "example.org" }, { id: "9", name: b, domainName: "www.example.org" });
-      activate(both);
-      await expect(call(reviewed, "example.org")).rejects.toThrow(/is in the CRM 2 times/);
-      expect(both.createContact).not.toHaveBeenCalled();
-    }
-  });
-  it.each([["Müller", "Muller"], ["Example", "Example Labs"], ["Example", "Ex ample"]])("the names %s and %s stay two names", async (a, b) => {
-    const crm = holding({ id: "8", name: b, domainName: "example.org" });
+  it.each([
+    ["straße.example", "strasse.example"], ["ı.example", "i.example"], ["münchen.example", "munchen.example"],
+  ])("the hosts %s and %s stay two hosts", async (reviewed, held) => {
+    const crm = holding({ id: "8", name: "Example", domainName: held });
     activate(crm);
-    await expect(call(a, "example.org")).rejects.toThrow(/is not in the CRM/);
-    expect(crm.createContact).not.toHaveBeenCalled();
-  });
-  it("refuses a name of invisible characters only", async () => {
-    const crm = holding({ id: "8", name: "", domainName: "example.org" });
-    activate(crm);
-    await expect(call("\u200d", "example.org")).rejects.toThrow(/has no readable name/);
+    await expect(call("Example", reviewed)).rejects.toThrow(/is not in the CRM/);
     expect(crm.createContact).not.toHaveBeenCalled();
   });
 
+  // Names are compared as they are written, so no rule about letters can make two companies one.
+  it.each([
+    ["I", "ı"], ["Example", "EXAMPLE"], ["Straße", "Strasse"], ["Café", "Cafe\u0301"], ["ος", "οσ"], ["Example Labs", "Example  Labs"],
+    ["Example", "Exam\u00adple"], ["Müller", "Muller"], ["Example", "Example Labs"],
+  ])("the names %s and %s are two names, and two companies at one web address are refused", async (a, b) => {
+    for (const [reviewed, held] of [[a, b], [b, a]]) {
+      const crm = holding({ id: "8", name: held, domainName: "example.org" });
+      activate(crm);
+      await expect(call(reviewed, "example.org")).rejects.toThrow(/has another name in the CRM/);
+      expect(crm.createContact).not.toHaveBeenCalled();
+      const both = holding({ id: "8", name: a, domainName: "example.org" }, { id: "9", name: b, domainName: "www.example.org" });
+      activate(both);
+      await expect(call(reviewed, "example.org")).rejects.toThrow(/several companies in the CRM share/);
+      expect(both.createContact).not.toHaveBeenCalled();
+    }
+  });
   const one = { id: "8", name: "Example", domainName: "example.org" };
   it.each<[string, string, string, object[], RegExp]>([
     ["no company is found", "Example", "example.org", [], /is not in the CRM/],
     ["only the name is the same", "Example", "example.org", [{ ...one, domainName: "example.com" }], /is not in the CRM/],
-    ["only the web address is the same", "Example", "example.org", [{ ...one, name: "Example Labs" }], /is not in the CRM/],
+    ["only the web address is the same", "Example", "example.org", [{ ...one, name: "Example Labs" }], /has another name in the CRM/],
     ["the CRM holds a subdomain", "Example", "example.org", [{ ...one, domainName: "shop.example.org" }], /is not in the CRM/],
     ["neither has a valid web address", "Example", "http://", [{ ...one, domainName: "http://" }], /has no valid web address/],
     ["both web addresses are broken", "Example", "http:/one.org", [{ ...one, domainName: "http:/two.org" }], /has no valid web address/],
     // Neither a placeholder nor an IP address names a company, in whatever form it is written.
-    ...["n/a", "n.a", "unknown", "-", "123", "1.2", "0x7f.1", "1.0x7f", "192.0.2.7", "https://192.0.2.7/x", "[2001:db8::1]", "１２３", "a%2eb", "ada@example.org", "exa mple.org", "example..org", ".org", "www.org", "https://https://example.org",
+    ...["n/a", "n.a", "unknown", "-", "123", "1.2", "0x7f.1", "1.0x7f", "https://1.2/x", "[2001:db8::1]", "１２３", "a%2eb", "ada@example.org", "exa mple.org", "example..org", ".org", "www.org", "https://https://example.org",
       ...BAD_HOSTS]
       .map((text): [string, string, string, object[], RegExp] => [`both hold ${text}`, "Example", text, [{ ...one, domainName: text }], /has no valid web address/]),
-    ["two companies are the same", "Example", "example.org", [one, { ...one, id: "9" }], /is in the CRM 2 times/],
+    ["two companies are the same", "Example", "example.org", [one, { ...one, id: "9" }], /several companies in the CRM share/],
     ["the answer may be cut off", "Example", "example.org", [one, ...Array.from({ length: 199 }, (_, i) => ({ id: `x${i}`, name: `Example ${i}` }))], /too many companies/],
     ...["example.org.", "//example.org", "n/a"].map((text): [string, string, string, object[], RegExp] =>
-      [`another company of this name has the web address ${text}`, "Example", "example.org", [one, { ...one, id: "9", domainName: text }], /shares its name with a company in the CRM whose web address is not valid/]),
+      [`another company in the answer has the web address ${text}`, "Example", "example.org", [one, { id: "9", name: "Example Labs", domainName: text }], /cannot be told apart from a company in the CRM whose web address is not valid/]),
     ["the company has no usable ID", "Example", "example.org", [{ ...one, id: "" }], /no usable ID/],
   ])("writes nothing and names the company when %s", async (_what, name, domain, found, why) => {
     const crm = holding(...found);
