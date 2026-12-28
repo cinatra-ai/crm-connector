@@ -65,12 +65,15 @@ const callTool = async (name: string, input: unknown) => {
 };
 
 const SEVEN = "crm:%40example%2Fcrm-provider-one:ws-1:7";
+/** The whole answer of a tool that gives the made-up contact, for a reader and for a program. */
+const ADA = { content: [{ type: "text", text: JSON.stringify({ id: SEVEN, name: "Ada" }) }], structuredContent: { id: SEVEN, name: "Ada" } };
 const EIGHT = "crm:%40example%2Fcrm-provider-one:ws-1:8";
-const WRITES: [string, unknown][] = [
-  ["crm_contact_create", { name: "Ada" }],
-  ["crm_contact_update", { id: SEVEN, patch: { name: "Ada" } }],
-  ["crm_account_create", { name: "Example Ltd" }],
-  ["crm_account_update", { id: SEVEN, patch: { name: "Example Ltd" } }],
+/** Each record write: the tool, its input, the answer, and the one write that reaches the provider. */
+const WRITES: [string, unknown, unknown, Record<string, unknown[]>][] = [
+  ["crm_contact_create", { name: "Ada" }, { id: SEVEN, name: "Ada" }, { createContact: [{ name: "Ada" }] }],
+  ["crm_contact_update", { id: SEVEN, patch: { name: "Ada" } }, { id: SEVEN, name: "Ada" }, { updateContact: [{ id: "7", patch: { name: "Ada" } }] }],
+  ["crm_account_create", { name: "Example Ltd" }, { id: SEVEN, name: "Example Ltd" }, { createAccount: [{ name: "Example Ltd" }] }],
+  ["crm_account_update", { id: SEVEN, patch: { name: "Example Ltd" } }, { id: SEVEN, name: "Example Ltd" }, { updateAccount: [{ id: "7", patch: { name: "Example Ltd" } }] }],
 ];
 
 const objects = {
@@ -82,10 +85,44 @@ const objects = {
 
 type Entry = { packageName: string; impl: unknown };
 
+/** Exactly these writes reached this provider: each member that changes the CRM, with the inputs of its calls. */
+function expectWrites(crm: Record<string, unknown>, writes: Record<string, unknown[]>) {
+  for (const member of WRITING) {
+    expect((crm[member] as ReturnType<typeof vi.fn>).mock.calls, member).toStrictEqual((writes[member] ?? []).map((input) => [input]));
+  }
+}
+
 /** No write reached this provider. `order` also holds the writes of a provider whose member cannot be read again. */
 function expectNoWrite(crm?: Record<string, unknown>) {
   expect(order).not.toContain("write");
-  if (crm) for (const member of WRITING) expect(crm[member], member).not.toHaveBeenCalled();
+  if (crm) expectWrites(crm, {});
+}
+
+/** Everything an error holds, in small letters: its text, its stack, a cause and every own field, shown or not, at any depth. */
+const whole = (error: unknown) =>
+  inspect(error, { showHidden: true, depth: Infinity, getters: true, maxArrayLength: null, maxStringLength: null }).toLowerCase();
+
+/** Everywhere a program may print to. */
+const watchLogs = () => [
+  vi.spyOn(process.stderr, "write"), vi.spyOn(process.stdout, "write"),
+  ...(["error", "warn", "log", "info", "debug"] as const).map((level) => vi.spyOn(console, level)),
+];
+
+/**
+ * The call ended in an error with exactly this text, and the error holds nothing besides: no cause and no other own field,
+ * shown or not. An answer is never read as an error, nor an error as an answer, whatever its text is.
+ */
+async function refusal(call: Promise<unknown>, message: string, what?: string) {
+  const ended = await call.then((answer) => ({ answer }), (error: unknown) => ({ error }));
+  expect(ended, what).not.toHaveProperty("answer");
+  const { error } = ended as { error: Error };
+  expect(error.message, what).toBe(message);
+  expect(Object.getPrototypeOf(error), what).toBe(Error.prototype);
+  expect(new Set(Reflect.ownKeys(error)), what).toStrictEqual(new Set(["stack", "message"]));
+  const [first, ...places] = error.stack!.split("\n");
+  expect(first, what).toBe(`Error: ${message}`);
+  for (const place of places) expect(place, what).toMatch(/^ {4}at /);
+  return error;
 }
 
 /** Activates the connector as the host does, with `one` chosen and `two` installed beside it. */
@@ -131,21 +168,22 @@ describe("released CRM records", () => {
       accountId: "other", inLists: ["other"],
     });
     await callTool("crm_contact_create", { ...item, recordJson });
-    expect(crm.createContact.mock.calls).toStrictEqual([[{
+    expectWrites(crm, { createContact: [{
       name: "Ada", email: "ada@example.org", title: "Engineer",
       linkedinUrl: "https://example.org/ada", accountId: "7",
-    }]]);
+    }] });
+    expect(crm.searchAccounts).not.toHaveBeenCalled();
   });
 
   it.each([
-    { fields: { fullName: " ", firstName: " Ada ", lastName: " Lovelace " }, name: "Ada Lovelace" },
-    { fields: { firstName: " ", email: " ada@example.org " }, name: "ada@example.org" },
-    { fields: { lastName: " Lovelace ", email: "ada@example.org" }, name: "Lovelace" },
-  ])("uses the contact name fallback $name", async ({ fields, name }) => {
+    { fields: { fullName: " ", firstName: " Ada ", lastName: " Lovelace " }, name: "Ada Lovelace", others: {} },
+    { fields: { firstName: " ", email: " ada@example.org " }, name: "ada@example.org", others: { email: "ada@example.org" } },
+    { fields: { lastName: " Lovelace ", email: "ada@example.org" }, name: "Lovelace", others: { email: "ada@example.org" } },
+  ])("uses the contact name fallback $name", async ({ fields, name, others }) => {
     const crm = provider();
     activate(crm);
     await callTool("crm_contact_create", { recordJson: contact(fields) });
-    expect(crm.createContact).toHaveBeenCalledWith(expect.objectContaining({ name }));
+    expectWrites(crm, { createContact: [{ name, ...others }] });
   });
 
   it("updates only nonblank fields on the record the item names", async () => {
@@ -158,8 +196,7 @@ describe("released CRM records", () => {
     await callTool("crm_account_update", {
       ...item, recordJson: company({ crmId: ` ${SEVEN} `, id: "other", name: " Example ", domain: "  " }),
     });
-    expect(crm.updateContact.mock.calls).toStrictEqual([[{ id: "7", patch: { title: "CEO" } }]]);
-    expect(crm.updateAccount.mock.calls).toStrictEqual([[{ id: "7", patch: { name: "Example" } }]]);
+    expectWrites(crm, { updateContact: [{ id: "7", patch: { title: "CEO" } }], updateAccount: [{ id: "7", patch: { name: "Example" } }] });
     // A change looks no company up.
     expect(crm.searchAccounts).not.toHaveBeenCalled();
   });
@@ -174,14 +211,15 @@ describe("released CRM records", () => {
     const crm = provider();
     activate(crm);
     await callTool("crm_contact_update", { ...item, recordJson: contact({ crmId: SEVEN, ...fields }) });
-    expect(crm.updateContact.mock.calls).toStrictEqual([[{ id: "7", patch }]]);
+    expectWrites(crm, { updateContact: [{ id: "7", patch }] });
+    expect(crm.searchAccounts).not.toHaveBeenCalled();
   });
 
   it("changes only the domain of a company when the item holds no name", async () => {
     const crm = provider();
     activate(crm);
     await callTool("crm_account_update", { ...item, recordJson: company({ crmId: SEVEN, name: " ", domain: " example.org " }) });
-    expect(crm.updateAccount.mock.calls).toStrictEqual([[{ id: "7", patch: { domainName: "example.org" } }]]);
+    expectWrites(crm, { updateAccount: [{ id: "7", patch: { domainName: "example.org" } }] });
   });
 
   it("uses the company domain as a fallback name", async () => {
@@ -190,44 +228,54 @@ describe("released CRM records", () => {
     await callTool("crm_account_create", {
       ...item, recordJson: company({ name: " ", domain: " example.org ", apolloOrganizationId: "ignored" }),
     });
-    expect(crm.createAccount.mock.calls).toStrictEqual([[{ name: "example.org", domainName: "example.org" }]]);
+    expectWrites(crm, { createAccount: [{ name: "example.org", domainName: "example.org" }] });
   });
 
-  const NO_COMPANY_ID = /^The item names a company but holds no CRM ID \(companyCrmId\) of it, so nothing was written\.$/;
-  const rejected: [string, object, RegExp][] = [
-    ["crm_account_create", item, /no text \(recordJson\)/],
-    ["crm_account_create", { ...item, name: "A" }, /no text \(recordJson\)/],
-    ["crm_contact_create", { artifactId: "item", name: "A" }, /no text \(recordJson\)/],
-    ["crm_account_update", { representationRevisionId: "revision", id: SEVEN, patch: { name: "A" } }, /no text \(recordJson\)/],
-    ["crm_contact_update", { ...item, id: SEVEN, patch: { name: "A" } }, /no text \(recordJson\)/],
-    ["crm_account_update", { recordJson: company({ name: "A" }) }, /no CRM ID .* company to update/],
-    ["crm_contact_update", { recordJson: contact({ fullName: "A", crmId: " " }) }, /no CRM ID .* contact to update/],
-    ["crm_contact_update", { recordJson: contact({ fullName: "A", crmId: 7 }) }, /crmId is not text/],
-    ["crm_account_create", { recordJson: company({ name: "A", crmId: SEVEN }) }, /already in the CRM/],
-    ["crm_contact_create", { recordJson: contact({ fullName: "A", crmId: SEVEN }) }, /already in the CRM/],
-    ["crm_account_create", { recordJson: company({ name: "A", crmId: 7 }) }, /crmId is not text/],
+  const NO_TEXT = "The call names an item but holds no text (recordJson) of it";
+  const NO_COMPANY_ID = "The item names a company but holds no CRM ID (companyCrmId) of it";
+  const NOT_ALONE = "recordJson cannot be combined with other write fields";
+  const NO_FIELD = "The item has no field to change";
+  const noId = (kind: string) => `The item holds no CRM ID (crmId) of the ${kind} to update`;
+  const known = (kind: string) => `The item holds the CRM ID (crmId) of a ${kind} that is already in the CRM, so it cannot be created`;
+  const noName = (kind: string) => `The item has no name for the ${kind}`;
+  const notText = (key: string) => `The item's ${key} is not text`;
+  const noRecord = (kind: string) => `recordJson must contain a version 1 ${kind} record`;
+  const rejected: [string, object, string][] = [
+    ["crm_account_create", item, NO_TEXT],
+    ["crm_account_create", { ...item, name: "A" }, NO_TEXT],
+    ["crm_contact_create", { artifactId: "item", name: "A" }, NO_TEXT],
+    ["crm_account_update", { representationRevisionId: "revision", id: SEVEN, patch: { name: "A" } }, NO_TEXT],
+    ["crm_contact_update", { ...item, id: SEVEN, patch: { name: "A" } }, NO_TEXT],
+    ["crm_account_update", { recordJson: company({ name: "A" }) }, noId("company")],
+    ["crm_contact_update", { recordJson: contact({ fullName: "A", crmId: " " }) }, noId("contact")],
+    ["crm_contact_update", { recordJson: contact({ fullName: "A", crmId: 7 }) }, notText("crmId")],
+    ["crm_account_create", { recordJson: company({ name: "A", crmId: SEVEN }) }, known("company")],
+    ["crm_contact_create", { recordJson: contact({ fullName: "A", crmId: SEVEN }) }, known("contact")],
+    ["crm_account_create", { recordJson: company({ name: "A", crmId: 7 }) }, notText("crmId")],
     ["crm_contact_create", { recordJson: contact({ fullName: "A", companyName: "Example" }) }, NO_COMPANY_ID],
     ["crm_contact_create", { recordJson: contact({ fullName: "A", companyDomain: "example.org" }) }, NO_COMPANY_ID],
-    ["crm_contact_create", { recordJson: contact({ fullName: "A", companyCrmId: 7 }) }, /companyCrmId is not text/],
-    ["crm_contact_create", { recordJson: "" }, /recordJson/],
-    ["crm_contact_create", { recordJson: "null" }, /recordJson/],
-    ["crm_contact_create", { recordJson: JSON.stringify({ kind: "contact", fullName: "A" }) }, /recordJson/],
-    ["crm_account_create", { recordJson: company({ cinatraCrmRecord: 2, name: "A" }) }, /recordJson/],
-    ["crm_account_create", { recordJson: contact({ name: "A" }) }, /company/],
-    ["crm_contact_create", { recordJson: company({ fullName: "A" }) }, /contact/],
-    ["crm_contact_create", { recordJson: contact({ jobTitle: "CEO" }) }, /name/],
-    ["crm_account_create", { recordJson: company({ domain: " " }) }, /name/],
-    ["crm_account_update", { recordJson: company({ crmId: SEVEN, website: "example.org" }) }, /field/],
-    ["crm_contact_update", { recordJson: contact({ crmId: SEVEN, email: " " }) }, /field/],
-    ["crm_contact_update", { recordJson: contact({ crmId: SEVEN, firstName: "Ada" }) }, /field/],
-    ["crm_contact_update", { recordJson: contact({ crmId: SEVEN, companyCrmId: 8 }) }, /companyCrmId is not text/],
-    ["crm_account_create", { recordJson: company({ name: "A" }), name: "B" }, /recordJson/],
-    ["crm_contact_create", { recordJson: contact({ fullName: "A" }), email: null }, /recordJson/],
-    ["crm_contact_create", { recordJson: contact({ fullName: "A" }), inLists: [] }, /recordJson/],
-    ["crm_contact_update", { recordJson: contact({ fullName: "A", crmId: SEVEN }), patch: {} }, /recordJson/],
-    ["crm_account_update", { recordJson: company({ name: "A", crmId: SEVEN }), patch: {} }, /recordJson/],
-    ["crm_account_update", { recordJson: company({ name: "A", crmId: SEVEN }), id: "other" }, /recordJson/],
-    ["crm_contact_create", { recordJson: contact({ fullName: "A" }), accountId: SEVEN }, /recordJson/],
+    ["crm_contact_create", { recordJson: contact({ fullName: "A", companyCrmId: 7 }) }, notText("companyCrmId")],
+    ["crm_contact_create", { recordJson: "" }, "recordJson is invalid JSON"],
+    ["crm_contact_create", { recordJson: '{"fullName":"secretperson"' }, "recordJson is invalid JSON"],
+    ["crm_contact_update", { recordJson: contact({ crmId: SEVEN, companyName: "Example", companyDomain: "example.org" }) }, NO_FIELD],
+    ["crm_contact_create", { recordJson: "null" }, "recordJson must contain a CRM record"],
+    ["crm_contact_create", { recordJson: JSON.stringify({ kind: "contact", fullName: "A" }) }, noRecord("contact")],
+    ["crm_account_create", { recordJson: company({ cinatraCrmRecord: 2, name: "A" }) }, noRecord("company")],
+    ["crm_account_create", { recordJson: contact({ name: "A" }) }, noRecord("company")],
+    ["crm_contact_create", { recordJson: company({ fullName: "A" }) }, noRecord("contact")],
+    ["crm_contact_create", { recordJson: contact({ jobTitle: "CEO" }) }, noName("contact")],
+    ["crm_account_create", { recordJson: company({ domain: " " }) }, noName("company")],
+    ["crm_account_update", { recordJson: company({ crmId: SEVEN, website: "example.org" }) }, NO_FIELD],
+    ["crm_contact_update", { recordJson: contact({ crmId: SEVEN, email: " " }) }, NO_FIELD],
+    ["crm_contact_update", { recordJson: contact({ crmId: SEVEN, firstName: "Ada" }) }, NO_FIELD],
+    ["crm_contact_update", { recordJson: contact({ crmId: SEVEN, companyCrmId: 8 }) }, notText("companyCrmId")],
+    ["crm_account_create", { recordJson: company({ name: "A" }), name: "B" }, NOT_ALONE],
+    ["crm_contact_create", { recordJson: contact({ fullName: "A" }), email: null }, NOT_ALONE],
+    ["crm_contact_create", { recordJson: contact({ fullName: "A" }), inLists: [] }, NOT_ALONE],
+    ["crm_contact_update", { recordJson: contact({ fullName: "A", crmId: SEVEN }), patch: {} }, NOT_ALONE],
+    ["crm_account_update", { recordJson: company({ name: "A", crmId: SEVEN }), patch: {} }, NOT_ALONE],
+    ["crm_account_update", { recordJson: company({ name: "A", crmId: SEVEN }), id: "other" }, NOT_ALONE],
+    ["crm_contact_create", { recordJson: contact({ fullName: "A" }), accountId: SEVEN }, NOT_ALONE],
   ];
   // Fields that are no argument of the tool are refused too, not dropped unseen.
   const BESIDE = { email: "b@example.org", title: "CEO", domainName: "example.org", workspace: "other" };
@@ -236,17 +284,15 @@ describe("released CRM records", () => {
       const fields = { name: "A", fullName: "A", ...(action === "update" && { crmId: SEVEN }) };
       const recordJson = kind === "contact" ? contact(fields) : company(fields);
       for (const [key, value] of Object.entries(BESIDE)) {
-        rejected.push([`crm_${kind}_${action}`, { ...item, recordJson, [key]: value }, /recordJson cannot be combined/]);
-        rejected.push([`crm_${kind}_${action}`, { ...item, [key]: value }, /no text \(recordJson\)/]);
+        rejected.push([`crm_${kind}_${action}`, { ...item, recordJson, [key]: value }, NOT_ALONE]);
+        rejected.push([`crm_${kind}_${action}`, { ...item, [key]: value }, NO_TEXT]);
       }
     }
   }
   it.each(rejected)("%s refuses %j before writing", async (tool, input, reason) => {
     const crm = provider();
     activate(crm);
-    const result = callTool(tool, input);
-    await expect(result).rejects.toThrow(reason);
-    await expect(result).rejects.toThrow(/nothing was written/);
+    await refusal(callTool(tool, input), `${reason}, so nothing was written.`);
     expectNoWrite(crm);
     expect(resolveChosenProvider).not.toHaveBeenCalled();
     expect(saveObject).not.toHaveBeenCalled();
@@ -260,6 +306,19 @@ describe("a new contact whose company is named without its CRM ID", () => {
       recordJson: JSON.stringify({ cinatraCrmRecord: 1, kind: "contact", fullName: "Ada", companyName, companyDomain, ...extra }),
     });
   const holding = (...found: object[]) => provider({ searchAccounts: vi.fn(async () => found) });
+  const because = (reason: string) => `The company of this contact ${reason}, so nothing was written.`;
+  const ABSENT = "is not in the CRM";
+  const NO_ADDRESS = "has no valid web address";
+  const OTHER_NAME = "has another name in the CRM";
+  const SEVERAL = "has a web address that several companies in the CRM share";
+  const TOO_MANY = "has a name that too many companies in the CRM share";
+  const NO_ID = "has no usable ID in the CRM";
+  const NO_LOOKUP = "could not be looked up in the CRM";
+  /** The answer of the tool is the contact, and the one write is the contact in company 8. */
+  async function expectWritten(crm: Record<string, unknown>, made: ReturnType<typeof call>) {
+    expect(await made).toStrictEqual(ADA);
+    expectWrites(crm, { createContact: [{ name: "Ada", accountId: "8" }] });
+  }
 
   it("goes to the one company with this name and this web address", async () => {
     const crm = holding(
@@ -269,10 +328,8 @@ describe("a new contact whose company is named without its CRM ID", () => {
       { id: "8", name: "Example", domainName: "example.org" },
     );
     activate(crm);
-    const { structuredContent } = await call(" Example ", "example.org");
+    await expectWritten(crm, call(" Example ", "example.org"));
     expect(crm.searchAccounts.mock.calls).toStrictEqual([[{ query: "Example", limit: 200 }]]);
-    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada", accountId: "8" }]]);
-    expect(structuredContent).toEqual({ id: SEVEN, name: "Ada" });
     expect(saveObject).not.toHaveBeenCalled();
     expect(resolveChosenProvider).toHaveBeenCalledTimes(1);
     expect(order).toEqual(["workspace", "write"]);
@@ -282,18 +339,20 @@ describe("a new contact whose company is named without its CRM ID", () => {
     ["example.org", "https://www.example.org/"],
     ["https://WWW.Example.org:8443/about?x=1#team", "example.org"],
     ["http://example.org", "https://EXAMPLE.ORG/en"],
+    ["HTTPS://example.org", "HTTP://WWW.example.org"], ["example.org", " example.org\t"],
     ["www.example.org?a", "Example.org#b"],
     ["münchen.example", "https://xn--mnchen-3ya.example"],
   ])("compares the host alone: %s is %s", async (reviewed, held) => {
     const crm = holding({ id: "8", name: " Example ", domainName: held });
     activate(crm);
-    await call("Example", reviewed);
-    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada", accountId: "8" }]]);
+    await expectWritten(crm, call("Example", reviewed));
   });
 
+  // 253 signs, the longest host name there is.
+  const LONG_HOST = [..."abcd"].map((sign, i) => sign.repeat(i < 3 ? 63 : 57)).join(".") + ".org";
   const BAD_HOSTS = [
     "org", "example.o", "example.o1", "example.1a", "example.12", "example.org.", "example.-org", "example.org-", "example.o-g",
-    "ex_ample.org", "//example.org", "example.org:80a", "example.xn--",
+    "ex_ample.org", "//example.org", "example.org:80a", "example.xn--", "example.xn--p1ai-", `${LONG_HOST}a`, "example\u00a0labs.org", "example\u2003labs.org", "example.org/a\rb",
     // Every part that is not compared has to be valid as well.
     "example.org:65536", "https://example.org:99999999999999999999/x", "https://example.org:-1", "ftp://example.org", "mailto://example.org", "acme.web://example.org", "acme.web:/example.org", "example.org:", "javascript://example.org/x",
     "-example.org", "example-.org", "a.-b.org", "a.b-.org", "a".repeat(64) + ".org", "example." + "a".repeat(64), ("a".repeat(50) + ".").repeat(5) + "org", "example.org/a\u0000b",
@@ -301,36 +360,37 @@ describe("a new contact whose company is named without its CRM ID", () => {
   it.each([
     ["a.bc", "a.bc"], ["3m.com", "3M.com"], ["a-b.example", "A-B.example"], ["1.2.example", "1.2.example"], ["example。org", "example.org"],
     ["example.org:65535", "https://example.org:"], ["example.org:0080", "http://example.org:0"], ["a".repeat(63) + ".org", "a".repeat(63) + ".ORG:443"], ["a--b.org", "a--b.org"],
-    ["пример.рф", "xn--e1afmkfd.xn--p1ai"], ["MÜNCHEN.example", "mu\u0308nchen.example"], ["www.münchen.example", "xn--mnchen-3ya.example"],
+    [LONG_HOST, `https://${LONG_HOST}/`], ["пример.рф", "xn--e1afmkfd.xn--p1ai"], ["MÜNCHEN.example", "mu\u0308nchen.example"], ["www.münchen.example", "xn--mnchen-3ya.example"],
   ])("takes the host name %s, held as %s", async (reviewed, held) => {
     const crm = holding({ id: "8", name: "Example", domainName: held });
     activate(crm);
-    await call("Example", reviewed);
-    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada", accountId: "8" }]]);
+    await expectWritten(crm, call("Example", reviewed));
   });
 
   it.each([
     ["straße.example", "strasse.example"], ["ı.example", "i.example"], ["münchen.example", "munchen.example"],
+    ["shop.example.org", "example.org"], ["www.www.example.org", "example.org"], ["shop.example.org", "www.example.org"],
+    ["example.org", "example.org.example"], ["example.org.example", "example.org"], ["example.org", "myexample.org"], ["myexample.org", "example.org"],
   ])("the hosts %s and %s stay two hosts", async (reviewed, held) => {
     const crm = holding({ id: "8", name: "Example", domainName: held });
     activate(crm);
-    await expect(call("Example", reviewed)).rejects.toThrow(/is not in the CRM/);
+    await refusal(call("Example", reviewed), because(ABSENT));
     expectNoWrite(crm);
   });
 
   // Between their ends names are compared as they are written, so no rule about letters can make two companies one.
   it.each([
     ["I", "ı"], ["Example", "EXAMPLE"], ["Straße", "Strasse"], ["Café", "Cafe\u0301"], ["ος", "οσ"], ["Example Labs", "Example  Labs"], ["Example Labs", "Example\tLabs"],
-    ["Example", "Exam\u00adple"], ["Müller", "Muller"], ["Example", "Example Labs"],
+    ["Example", "Exam\u00adple"], ["Müller", "Muller"], ["Example", "Example Labs"], ["Example Ltd", "Example."],
   ])("the names %s and %s are two names, and two companies at one web address are refused", async (a, b) => {
     for (const [reviewed, held] of [[a, b], [b, a]]) {
       const crm = holding({ id: "8", name: held, domainName: "example.org" });
       activate(crm);
-      await expect(call(reviewed, "example.org")).rejects.toThrow(/has another name in the CRM/);
+      await refusal(call(reviewed, "example.org"), because(OTHER_NAME));
       expectNoWrite(crm);
       const both = holding({ id: "8", name: a, domainName: "example.org" }, { id: "9", name: b, domainName: "www.example.org" });
       activate(both);
-      await expect(call(reviewed, "example.org")).rejects.toThrow(/several companies in the CRM share/);
+      await refusal(call(reviewed, "example.org"), because(SEVERAL));
       expectNoWrite(both);
     }
   });
@@ -340,94 +400,221 @@ describe("a new contact whose company is named without its CRM ID", () => {
   ])("the names %j and %j are one name", async (reviewed, held) => {
     const crm = holding({ id: "8", name: held, domainName: "example.org" });
     activate(crm);
-    await call(reviewed, "example.org");
+    await expectWritten(crm, call(reviewed, "example.org"));
     expect(crm.searchAccounts.mock.calls).toStrictEqual([[{ query: "Example", limit: 200 }]]);
-    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada", accountId: "8" }]]);
   });
 
   const one = { id: "8", name: "Example", domainName: "example.org" };
-  it.each<[string, string, string, object[], RegExp]>([
-    ["no company is found", "Example", "example.org", [], /is not in the CRM/],
-    ["only the name is the same", "Example", "example.org", [{ ...one, domainName: "example.com" }], /is not in the CRM/],
-    ["only the web address is the same", "Example", "example.org", [{ ...one, name: "Example Labs" }], /has another name in the CRM/],
-    ["the CRM holds a subdomain", "Example", "example.org", [{ ...one, domainName: "shop.example.org" }], /is not in the CRM/],
-    ["neither has a valid web address", "Example", "http://", [{ ...one, domainName: "http://" }], /has no valid web address/],
-    ["both web addresses are broken", "Example", "http:/one.org", [{ ...one, domainName: "http:/two.org" }], /has no valid web address/],
+  it.each<[string, string, string, object[], string]>([
+    ["no company is found", "Example", "example.org", [], ABSENT],
+    ["only the name is the same", "Example", "example.org", [{ ...one, domainName: "example.com" }], ABSENT],
+    ...[null, undefined, ""].map((domainName): [string, string, string, object[], string] =>
+      [`the only company with this name has the web address ${JSON.stringify(domainName)}`, "Example", "example.org", [{ ...one, domainName }], ABSENT]),
+    ["only the web address is the same", "Example", "example.org", [{ ...one, name: "Example Labs" }], OTHER_NAME],
+    ["the CRM holds a subdomain", "Example", "example.org", [{ ...one, domainName: "shop.example.org" }], ABSENT],
+    ["neither has a valid web address", "Example", "http://", [{ ...one, domainName: "http://" }], NO_ADDRESS],
+    ["both web addresses are broken", "Example", "http:/one.org", [{ ...one, domainName: "http:/two.org" }], NO_ADDRESS],
     // Neither a placeholder nor an IP address names a company, in whatever form it is written.
-    ...["n/a", "n.a", "unknown", "-", "123", "1.2", "0x7f.1", "1.0x7f", "https://1.2/x", "[2001:db8::1]", "１２３", "a%2eb", "ada@example.org", "exa mple.org",
+    ...["n/a", "n.a", "unknown", "-", "123", "1.2", "0x7f.1", "1.0x7f", "https://1.2/x", "[2001:db8::1]", "１２３", "a%2eb", "a%2ebc", "example%2eorg", "ada@example.org", "exa mple.org",
       // An email address may have a host-like start and one of these signs before its "@".
       "ada.example?x@example.com", "ada.example#x@example.com", "ada.example/x@example.com", " www.ada.example?@example.com ", "ada.example?x＠example.com", "ada.example?x\ufe6bexample.com",
       // White space inside, as between two addresses.
       "example.org/ or other.org", "https://example.org/ https://other.org/", "example.org?\tother.org", "example..org", ".org", "www.org", "https://https://example.org",
+      "https://ada@example.org", "https://example.org\\x",
       ...BAD_HOSTS]
-      .map((text): [string, string, string, object[], RegExp] => [`both hold ${text}`, "Example", text, [{ ...one, domainName: text }], /has no valid web address/]),
-    ["two companies are the same", "Example", "example.org", [one, { ...one, id: "9" }], /several companies in the CRM share/],
-    ["the answer may be cut off", "Example", "example.org", [one, ...Array.from({ length: 199 }, (_, i) => ({ id: `x${i}`, name: `Example ${i}` }))], /too many companies/],
-    ["the company has no usable ID", "Example", "example.org", [{ ...one, id: "" }], /no usable ID/],
+      .flatMap((text): [string, string, string, object[], string][] => [
+        [`both hold ${text}`, "Example", text, [{ ...one, domainName: text }], NO_ADDRESS],
+        [`only the CRM holds ${text}`, "Example", "example.org", [{ ...one, domainName: text }], ABSENT],
+      ]),
+    ["two companies are the same", "Example", "example.org", [one, { ...one, id: "9" }], SEVERAL],
+    ["the CRM holds the company twice under one ID", "Example", "example.org", [one, one], SEVERAL],
+    ["one of two companies has no usable ID", "Example", "example.org", [one, { ...one, id: null }], SEVERAL],
+    ["the answer may be cut off", "Example", "example.org", [one, ...Array.from({ length: 199 }, (_, i) => ({ id: `x${i}`, name: `Example ${i}` }))], TOO_MANY],
+    ["the answer is longer than was asked for", "Example", "example.org", [one, ...Array.from({ length: 200 }, (_, i) => ({ id: `x${i}`, name: `Example ${i}` }))], TOO_MANY],
+    ...["", " ", 8, null, "\ud800"].map((id): [string, string, string, object[], string] =>
+      [`the company has the unusable ID ${JSON.stringify(id)}`, "Example", "example.org", [{ ...one, id }], NO_ID]),
   ])("writes nothing when %s", async (_what, name, domain, found, why) => {
     const crm = holding(...found);
     activate(crm);
-    const failure = await call(name, domain).catch((err: Error) => err.message);
-    expect(failure).toMatch(why);
-    expect(failure).toMatch(/^The company of this contact [A-Za-z ]+, so nothing was written\.$/);
+    await refusal(call(name, domain), because(why));
+    // One question at most: a second one with other words would be a choice.
+    expect(crm.searchAccounts).toHaveBeenCalledTimes(why === NO_ADDRESS ? 0 : 1);
     expectNoWrite(crm);
+  });
+
+  it("goes to the one company in the longest answer that is not cut off", async () => {
+    const crm = holding(...Array.from({ length: 198 }, (_, i) => ({ id: `x${i}`, name: "Example", domainName: `x${i}.example` })), one);
+    activate(crm);
+    await expectWritten(crm, call("Example", "example.org"));
+  });
+
+  it("writes every reviewed field of the contact, and asks for the whole name of the company", async () => {
+    const crm = holding({ ...one, name: "Example Labs" });
+    activate(crm);
+    await call("Example Labs", "example.org", { fullName: " Ada ", email: "ada@example.org", jobTitle: "Engineer", linkedinUrl: "https://example.org/ada" });
+    expect(crm.searchAccounts.mock.calls).toStrictEqual([[{ query: "Example Labs", limit: 200 }]]);
+    expectWrites(crm, { createContact: [{ name: "Ada", email: "ada@example.org", title: "Engineer", linkedinUrl: "https://example.org/ada", accountId: "8" }] });
+  });
+
+  it("answers with its own copy of the contact, and with tool ids", async () => {
+    const returned = { id: "7", name: "Ada", accountId: "8" };
+    const crm = { ...holding(one), createContact: vi.fn(async () => returned) };
+    activate(crm);
+    const { structuredContent } = await call("Example", "example.org");
+    expect(structuredContent).toStrictEqual({ id: SEVEN, name: "Ada", accountId: EIGHT });
+    expect(returned).toStrictEqual({ id: "7", name: "Ada", accountId: "8" });
+  });
+
+  it.each([null, "", " "])("looks the company up when the item holds the blank CRM ID %j of it", async (companyCrmId) => {
+    const crm = holding(one);
+    activate(crm);
+    await expectWritten(crm, call("Example", "example.org", { companyCrmId }));
+  });
+
+  it("gives the ID of the company to the CRM as the CRM gave it", async () => {
+    const crm = holding({ ...one, id: " 8 " });
+    activate(crm);
+    await call("Example", "example.org");
+    expectWrites(crm, { createContact: [{ name: "Ada", accountId: " 8 " }] });
+  });
+
+  it("refuses an unusable field or a missing name of the contact before it looks the company up", async () => {
+    const crm = holding(one);
+    activate(crm);
+    await expect(call("Example", "example.org", { email: "no address" })).rejects.toMatchObject({ issues: [{ path: ["email"] }] });
+    await refusal(call("Example", "example.org", { fullName: " " }), "The item has no name for the contact, so nothing was written.");
+    expect(crm.searchAccounts).not.toHaveBeenCalled();
+    expectNoWrite(crm);
+  });
+
+  it.each<[string, object, string]>([
+    ["a CRM ID of the company that is no ID of the tools", { companyCrmId: "7" }, "This is not an id from the CRM tools. Search for the record first."],
+    ["a CRM ID of the company from another workspace", { companyCrmId: recordId({ providerId: ONE, workspaceId: "ws-2" }, "8") }, "This record belongs to another CRM or workspace than the one connected now."],
+    ["a CRM ID of the company that is not text", { companyCrmId: 8 }, "The item's companyCrmId is not text, so nothing was written."],
+    ["the CRM ID of a contact that is already there", { crmId: SEVEN }, "The item holds the CRM ID (crmId) of a contact that is already in the CRM, so it cannot be created, so nothing was written."],
+  ])("looks up no company when the item holds %s", async (_what, extra, message) => {
+    const crm = holding(one);
+    activate(crm);
+    await refusal(call("Example", "example.org", extra), message);
+    expect(crm.searchAccounts).not.toHaveBeenCalled();
+    expectNoWrite(crm);
+  });
+
+  it("refuses an argument beside the item", async () => {
+    const crm = holding(one);
+    activate(crm);
+    const recordJson = JSON.stringify({ cinatraCrmRecord: 1, kind: "contact", fullName: "Ada", companyName: "Example", companyDomain: "example.org" });
+    await refusal(callTool("crm_contact_create", { recordJson, title: "CEO" }), "recordJson cannot be combined with other write fields, so nothing was written.");
+    expect(crm.searchAccounts).not.toHaveBeenCalled();
+    expectNoWrite(crm);
+  });
+
+  it("writes no value of the item that is no reviewed field or no text", async () => {
+    const unknown = { accountId: EIGHT, twitterHandle: "x", inLists: ["x"], jobTitle: { a: 1 }, linkedinUrl: 7 };
+    const crm = holding(one);
+    activate(crm);
+    await call("", "", unknown);
+    await call("Example", "example.org", { ...unknown, email: "Ada@Example.org" });
+    expectWrites(crm, { createContact: [{ name: "Ada" }, { name: "Ada", email: "Ada@Example.org", accountId: "8" }] });
+  });
+
+  it("keeps no company for the next contact", async () => {
+    const crm = provider({ searchAccounts: vi.fn().mockResolvedValueOnce([one]).mockResolvedValueOnce([{ ...one, id: "9" }]) });
+    activate(crm);
+    await call("Example", "example.org");
+    await call("Example", "example.org");
+    expectWrites(crm, { createContact: [{ name: "Ada", accountId: "8" }, { name: "Ada", accountId: "9" }] });
+  });
+
+  it("goes to the company of a CRM that names no workspace", async () => {
+    const crm = { ...holding(one), describeWorkspace: undefined };
+    activate(crm);
+    expect((await call("Example", "example.org")).structuredContent).toStrictEqual({ id: recordId({ providerId: ONE, workspaceId: null }, "7"), name: "Ada" });
+    expectWrites(crm, { createContact: [{ name: "Ada", accountId: "8" }] });
+  });
+
+  it("refuses an answer of the CRM that is no list", async () => {
+    const crm = provider({ searchAccounts: vi.fn(async () => null) });
+    activate(crm);
+    await refusal(call("Example", "example.org"), because(NO_LOOKUP));
+    expectNoWrite(crm);
+  });
+
+  it("does not answer with an unusable ID of the new contact", async () => {
+    const crm = { ...holding(one), createContact: vi.fn(async () => ({ id: " ", name: "Ada" })) };
+    activate(crm);
+    await refusal(call("Example", "example.org"), "The CRM returned an unusable record id.");
+    expectWrites(crm, { createContact: [{ name: "Ada", accountId: "8" }] });
   });
 
   it("a web address with a scheme may hold an @ behind its host", async () => {
     const crm = holding({ id: "8", name: "Example", domainName: "https://example.org/@example" });
     activate(crm);
-    await call("Example", "example.org");
-    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada", accountId: "8" }]]);
+    await expectWritten(crm, call("Example", "example.org"));
   });
 
   // A provider's value may throw when it is read. Its own words go nowhere, as those of a failed search.
   it.each(["id", "name", "domainName"])("a company of the CRM whose %s cannot be read is refused in fixed words", async (field) => {
     const broken = () => { throw new Error("made-up"); };
-    const lookup = "could not be looked up in the CRM";
     for (const [value, why] of [
-      [{ get: broken }, lookup],
-      [{ value: { trim: broken, toString: broken, [Symbol.toPrimitive]: broken } }, field === "id" ? "has no usable ID in the CRM" : lookup],
+      [{ get: broken }, NO_LOOKUP],
+      [{ value: { trim: broken, toString: broken, [Symbol.toPrimitive]: broken } }, field === "id" ? NO_ID : NO_LOOKUP],
     ] as const) {
       const crm = holding(Object.defineProperty({ id: "8", name: "Example", domainName: "example.org" }, field, { ...value, enumerable: true }));
       activate(crm);
-      const failure = await call("Example", "example.org").then(() => "written", (err: Error) => inspect(err));
-      expect(failure).not.toContain("made-up");
-      expect(failure.split("\n")[0]).toBe(`Error: The company of this contact ${why}, so nothing was written.`);
+      expect(whole(await refusal(call("Example", "example.org"), because(why)))).not.toContain("made-up");
       expectNoWrite(crm);
     }
   });
 
+  // Each value of the item and of the CRM has a word of its own here, also the host as companies are compared by it.
+  const HIDDEN = {
+    person: "secretperson", mail: "secretmail", mailHost: "secretpost", name: "secretname", other: "secretother", host: "secrethost",
+    user: "secretuser", password: "secretword", query: "secretquery", fragment: "secretfragment", plain: "secretplain",
+    record: "secretrecord", second: "secretsecond", workspace: "secretspace",
+  };
+  const HOST = `${HIDDEN.host}.example`;
   // An address may stand in the name too. It is put together here, so that no address with a password is in the file.
-  const PRIVATE = [["https://ada", "made-up"].join(":") + "@example.org/", "https://example.org/x?signature=made-up", "https://example.org/#made-up", "made-up"];
-  // What has to happen for each answer of the CRM below, in this order.
-  const NO_ADDRESS = Array(6).fill("has no valid web address");
-  const HALF = Array(6).fill("The item names a company but holds no CRM ID (companyCrmId) of it, so nothing was written.");
-  const SAME = ["is not in the CRM", "written", "has a web address that several companies in the CRM share", "has another name in the CRM", "has no usable ID in the CRM", "has a name that too many companies in the CRM share"];
-  const OTHER_NAME = [SAME[0], SAME[3], SAME[2], SAME[3], SAME[3], SAME[5]];
-  const NOT_FOUND = [...Array(5).fill(SAME[0]), SAME[5]];
-  const VALID = [SAME, SAME, OTHER_NAME, HALF, HALF];
-  const INVALID = [NO_ADDRESS, NOT_FOUND, NO_ADDRESS, HALF, HALF];
-  it.each([[PRIVATE[0], INVALID], [PRIVATE[1], VALID], [PRIVATE[2], VALID], [PRIVATE[3], INVALID]] as [string, string[][]][])(
+  const PRIVATE = [
+    [`https://${HIDDEN.user}`, HIDDEN.password].join(":") + `@${HOST}/`,
+    `https://${HOST}/x?signature=${HIDDEN.query}`, `https://${HOST}/#${HIDDEN.fragment}`, HIDDEN.plain,
+  ];
+  // What has to happen for each answer of the CRM below, in this order. Null: the contact is written.
+  const EACH = (reason: string) => Array<string>(6).fill(because(reason));
+  const HALF = Array<string>(6).fill("The item names a company but holds no CRM ID (companyCrmId) of it, so nothing was written.");
+  const SAME = [because(ABSENT), null, because(SEVERAL), because(OTHER_NAME), because(NO_ID), because(TOO_MANY)];
+  const NAMED_OTHERWISE = [because(ABSENT), because(OTHER_NAME), because(SEVERAL), because(OTHER_NAME), because(OTHER_NAME), because(TOO_MANY)];
+  const NOT_FOUND = [...EACH(ABSENT).slice(1), because(TOO_MANY)];
+  const VALID = [SAME, SAME, NAMED_OTHERWISE, HALF, HALF];
+  const INVALID = [EACH(NO_ADDRESS), NOT_FOUND, EACH(NO_ADDRESS), HALF, HALF];
+  it.each([[PRIVATE[0], INVALID], [PRIVATE[1], VALID], [PRIVATE[2], VALID], [PRIVATE[3], INVALID]] as [string, (string | null)[][]][])(
     "no refusal holds a value of the item or of the CRM (%#)", async (value, expected) => {
-      const one = { id: "8", name: value, domainName: value };
-      const answers = [[], [one], [one, { ...one, id: "9" }], [{ ...one, name: "made-up too" }], [{ ...one, id: "" }], Array.from({ length: 200 }, () => one)];
-      const outcomes: string[][] = [];
-      for (const [name, domain] of [[value, value], [value, "example.org"], ["Example", value], [value, ""], ["", value]]) {
-        const row: string[] = [];
-        for (const found of answers) {
+      const one = { id: HIDDEN.record, name: value, domainName: value };
+      const answers = [[], [one], [one, { ...one, id: HIDDEN.second }], [{ ...one, name: HIDDEN.other }], [{ ...one, id: `${HIDDEN.record}\ud800` }], Array.from({ length: 200 }, () => one)];
+      const items = [[value, value], [value, HOST], [HIDDEN.name, value], [value, ""], ["", value]];
+      const logs = watchLogs();
+      const email = `${HIDDEN.mail}@${HIDDEN.mailHost}.example`;
+      for (const [row, [name, domain]] of items.entries()) {
+        for (const [column, found] of answers.entries()) {
           order.length = 0;
-          const crm = holding(...found);
+          const crm = { ...holding(...found), describeWorkspace: vi.fn(async () => ({ workspaceId: HIDDEN.workspace })) };
           activate(crm);
-          const failure = await call(name, domain).then(() => null, (err: Error) => err);
-          if (failure) expectNoWrite(crm);
-          else expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada", accountId: "8" }]]);
-          // The whole error: its text, its stack and a cause.
-          if (failure) expect(inspect(failure)).not.toContain("made-up");
-          row.push(failure ? failure.message.replace(/^The company of this contact (.+), so nothing was written\.$/, "$1") : "written");
+          const made = call(name!, domain!, { fullName: HIDDEN.person, email });
+          const what = `item ${row}, answer ${column}`;
+          const message = expected[row]![column]!;
+          if (message === null) {
+            expect((await made).structuredContent, what).toStrictEqual({ id: recordId({ providerId: ONE, workspaceId: HIDDEN.workspace }, "7"), name: "Ada" });
+            expectWrites(crm, { createContact: [{ name: HIDDEN.person, email, accountId: HIDDEN.record }] });
+          } else {
+            const held = whole(await refusal(made, message, what));
+            for (const [which, word] of Object.entries(HIDDEN)) expect(held, `${what}: ${which}`).not.toContain(word);
+            expectNoWrite(crm);
+          }
         }
-        outcomes.push(row);
       }
-      expect(outcomes).toStrictEqual(expected);
+      const logged = logs.flatMap((log) => log.mock.calls);
+      logs.forEach((log) => log.mockRestore());
+      expect(logged).toStrictEqual([]);
     });
 
   // Everything before the write is one lookup: the connection to the provider is a part of it.
@@ -448,43 +635,62 @@ describe("a new contact whose company is named without its CRM ID", () => {
     activate(holding(one));
     const crm = make();
     if (crm) activate(crm as never);
-    const failure = await call("Example", "example.org").then(() => null, (err: Error) => err);
-    expect(failure?.message).toBe("The company of this contact could not be looked up in the CRM, so nothing was written.");
-    expect(inspect(failure)).not.toContain("made-up");
+    expect(whole(await refusal(call("Example", "example.org"), because(NO_LOOKUP)))).not.toContain("made-up");
     expectNoWrite();
+  });
+
+  // The first read of a member finds out that it is there, the second one is the read for the call.
+  it.each(["createContact", "searchAccounts"])("reads %s no more once the lookup has begun", async (member) => {
+    const crm = holding(one);
+    const work = crm[member];
+    let reads = 0;
+    activate(Object.defineProperty({ ...crm }, member, { get: () => (reads++ < 2 ? work : secretText()) }));
+    await expectWritten(crm, call("Example", "example.org"));
+  });
+
+  it.each(["id", "name", "domainName"] as const)("reads the %s of a company once", async (field) => {
+    let reads = 0;
+    const crm = holding(Object.defineProperty({ ...one }, field, { get: () => (reads++ ? secretText() : one[field]) }));
+    activate(crm);
+    await expectWritten(crm, call("Example", "example.org"));
+  });
+
+  it("searches as a method of the provider", async () => {
+    const crm = provider({ searchAccounts: vi.fn(async function (this: unknown) { return this === crm ? [one] : []; }) });
+    activate(crm);
+    await expectWritten(crm, call("Example", "example.org"));
   });
 
   it("writes as a method of the provider", async () => {
     const crm = { ...holding(one), createContact: vi.fn(async function (this: unknown) { return { id: this === crm ? "7" : "", name: "Ada" }; }) };
     activate(crm as never);
-    expect((await call("Example", "example.org")).structuredContent).toEqual({ id: SEVEN, name: "Ada" });
-    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada", accountId: "8" }]]);
+    await expectWritten(crm, call("Example", "example.org"));
   });
 
   it("does not call a failed write a failed lookup", async () => {
     const crm = { ...holding(one), createContact: vi.fn(async () => { throw new Error("the write failed"); }) };
     activate(crm as never);
-    await expect(call("Example", "example.org")).rejects.toThrow(/^the write failed$/);
+    await refusal(call("Example", "example.org"), "the write failed");
+    // It is not tried again: the CRM may hold the contact.
+    expectWrites(crm, { createContact: [{ name: "Ada", accountId: "8" }] });
   });
 
   it("a similar company without a readable address stops nobody", async () => {
-    const crm = holding({ id: "9", name: "Example Labs", domainName: "n/a" }, { id: "8", name: "Example", domainName: "example.org" });
+    const crm = holding({ id: "9", name: "Example Labs", domainName: "n/a" }, { id: "9", name: null, domainName: "other.example" }, { id: "8", name: "Example", domainName: "example.org" });
     activate(crm);
-    await call("Example", "example.org");
-    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada", accountId: "8" }]]);
+    await expectWritten(crm, call("Example", "example.org"));
   });
 
   it("writes nothing when the CRM cannot be asked, and keeps the CRM's own error text to itself", async () => {
     const secret = Object.assign(new Error("connect to crm.example as key-one failed for bob@example.org"), { code: "ECONNREFUSED" });
     const crm = provider({ searchAccounts: vi.fn(async () => Promise.reject(secret)) });
     activate(crm);
-    const logs = [vi.spyOn(process.stderr, "write"), vi.spyOn(process.stdout, "write"), vi.spyOn(console, "error"), vi.spyOn(console, "warn"), vi.spyOn(console, "log")];
-    const failure = await call("Example", "example.org").catch((err: Error) => err);
+    const logs = watchLogs();
+    const failure = await refusal(call("Example", "example.org"), because(NO_LOOKUP));
     const logged = logs.flatMap((log) => log.mock.calls);
     logs.forEach((log) => log.mockRestore());
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toBe('The company of this contact could not be looked up in the CRM, so nothing was written.');
-    expect(inspect(failure)).not.toMatch(/key-one|bob@|ECONNREFUSED/);
+    expect(whole(failure)).not.toMatch(/crm\.example|key-one|bob@|econnrefused/);
+    expect(crm.searchAccounts).toHaveBeenCalledTimes(1);
     expect(logged).toStrictEqual([]);
     expectNoWrite(crm);
   });
@@ -495,7 +701,7 @@ describe("a new contact whose company is named without its CRM ID", () => {
     await call("Example", "example.org", { companyCrmId: SEVEN });
     await call(" ", "");
     expect(crm.searchAccounts).not.toHaveBeenCalled();
-    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada", accountId: "7" }], [{ name: "Ada" }]]);
+    expectWrites(crm, { createContact: [{ name: "Ada", accountId: "7" }, { name: "Ada" }] });
   });
 
   it("does not take a company from a direct call", async () => {
@@ -503,17 +709,19 @@ describe("a new contact whose company is named without its CRM ID", () => {
     activate(crm);
     await callTool("crm_contact_create", { name: "Ada", company: { name: "Example", domainName: "example.org" } });
     expect(crm.searchAccounts).not.toHaveBeenCalled();
-    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada" }]]);
+    expectWrites(crm, { createContact: [{ name: "Ada" }] });
   });
 });
 
 describe("a direct call of a record write", () => {
   it.each([
-    ["crm_account_create", {}], ["crm_contact_create", { email: "ada@example.org" }], ["crm_account_update", { patch: { name: "A" } }],
-    ["crm_contact_update", { id: SEVEN }], ["crm_contact_update", { patch: {} }],
-  ])("%s still needs its required fields: %j", async (tool, input) => {
-    activate();
-    await expect(callTool(tool, input)).rejects.toThrow();
+    ["crm_account_create", {}, "name"], ["crm_contact_create", { email: "ada@example.org" }, "name"], ["crm_account_update", { patch: { name: "A" } }, "id"],
+    ["crm_contact_update", { id: SEVEN }, "patch"], ["crm_contact_update", { patch: {} }, "id"],
+  ])("%s still needs its required fields: %j", async (tool, input, missing) => {
+    const crm = provider();
+    activate(crm);
+    await expect(callTool(tool, input)).rejects.toMatchObject({ issues: [{ code: "invalid_type", path: [missing] }] });
+    expectNoWrite(crm);
     expect(resolveChosenProvider).not.toHaveBeenCalled();
   });
 
@@ -522,36 +730,40 @@ describe("a direct call of a record write", () => {
     activate(crm);
     await callTool("crm_contact_create", { name: "Ada", nickname: "A" });
     await callTool("crm_account_update", { id: SEVEN, patch: { name: "Example" }, nickname: "A" });
-    expect(crm.createContact.mock.calls).toStrictEqual([[{ name: "Ada" }]]);
-    expect(crm.updateAccount.mock.calls).toStrictEqual([[{ id: "7", patch: { name: "Example" } }]]);
+    expectWrites(crm, { createContact: [{ name: "Ada" }], updateAccount: [{ id: "7", patch: { name: "Example" } }] });
   });
 });
 
 describe("a written contact or company names its CRM", () => {
-  it.each(WRITES)("%s answers with the scoped id, saves no entry and queues no job", async (tool, input) => {
+  it.each(WRITES)("%s answers with the scoped id, saves no entry and queues no job", async (tool, input, answer, writes) => {
     // Everything a save needs is there: a caller, the host's store and its queue.
-    const { registry } = activate();
+    const crm = provider();
+    const { registry } = activate(crm);
     const { structuredContent } = await callTool(tool, input);
-    expect(structuredContent).toMatchObject({ id: SEVEN });
+    expect(structuredContent).toStrictEqual(answer);
+    expectWrites(crm, writes);
     expect(order).toEqual(["workspace", "write"]);
     expect(saveObject).not.toHaveBeenCalled();
     expect(enqueueJob).not.toHaveBeenCalled();
     expect(registry.has("crm-pointer-writer")).toBe(false);
   });
 
-  it.each(WRITES)("%s finds the provider once and learns the workspace before it writes", async (tool, input) => {
+  it.each(WRITES)("%s finds the provider once and learns the workspace before it writes", async (tool, input, answer, writes) => {
     // A second look would find another choice: the id would name a CRM that does not hold the record.
     resolveChosenProvider
       .mockReturnValueOnce({ kind: "chosen", providerId: ONE })
       .mockReturnValue({ kind: "chosen", providerId: TWO });
-    activate();
+    const [chosen, other] = [provider(), provider()];
+    activate(chosen, other);
     const { structuredContent } = await callTool(tool, input);
     expect(resolveChosenProvider).toHaveBeenCalledTimes(1);
     expect(order).toEqual(["workspace", "write"]);
-    expect(structuredContent).toMatchObject({ id: SEVEN });
+    expect(structuredContent).toStrictEqual(answer);
+    expectWrites(chosen, writes);
+    for (const member of Object.values(other)) expect(member).not.toHaveBeenCalled();
   });
 
-  it.each(WRITES)("%s does not write while the workspace is not known", async (tool, input) => {
+  it.each(WRITES)("%s does not write while the workspace is not known", async (tool, input, written) => {
     let answer!: (value: { workspaceId: string }) => void;
     const describeWorkspace = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
     activate(provider({ describeWorkspace }));
@@ -560,14 +772,13 @@ describe("a written contact or company names its CRM", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(order).toEqual([]);
     answer({ workspaceId: "ws-1" });
-    await call;
+    expect((await call).structuredContent).toStrictEqual(written);
     expect(order).toEqual(["write"]);
   });
 
   it("answers the caller with the record only", async () => {
     activate();
-    const { structuredContent } = await callTool("crm_contact_create", { name: "Ada" });
-    expect(structuredContent).toEqual({ id: SEVEN, name: "Ada" });
+    expect(await callTool("crm_contact_create", { name: "Ada" })).toStrictEqual(ADA);
   });
 
   it("names the provider alone when the provider has no member that names a workspace", async () => {
@@ -577,15 +788,12 @@ describe("a written contact or company names its CRM", () => {
   });
 
   it.each([
-    ["fails", vi.fn(async () => Promise.reject(new Error("upstream HTTP 503"))), /the question failed/],
-    ["has an answer that is empty", vi.fn(async () => null), /names none/],
+    ["fails", vi.fn(async () => Promise.reject(new Error("upstream HTTP 503"))), "the question failed"],
+    ["has an answer that is empty", vi.fn(async () => null), "its answer names none"],
   ])("writes nothing and says why when the question for the workspace %s", async (_case, describeWorkspace, why) => {
     const crm = provider({ describeWorkspace });
     activate(crm);
-    const failure = await callTool("crm_contact_create", { name: "Ada" }).catch((err: Error) => err.message);
-    expect(failure).toMatch(/nothing was written/);
-    expect(failure).toMatch(/Try again/);
-    expect(failure).toMatch(why);
+    await refusal(callTool("crm_contact_create", { name: "Ada" }), CRM_PROVIDER_ERRORS.workspaceUnknown(ONE, why));
     expectNoWrite(crm);
     expect(saveObject).not.toHaveBeenCalled();
     expect(enqueueJob).not.toHaveBeenCalled();
@@ -603,12 +811,11 @@ describe("a written contact or company names its CRM", () => {
     const original = Object.assign(new Error("GET https://crm.example/?key=not-for-callers"), { code: "ECONNREFUSED" });
     const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     activate(provider({ describeWorkspace: vi.fn(async () => Promise.reject(original)) }));
-    const failure = await callTool("crm_contact_create", { name: "Ada" }).catch((err: Error) => err);
+    const failure = await refusal(callTool("crm_contact_create", { name: "Ada" }), CRM_PROVIDER_ERRORS.workspaceUnknown(ONE, "the question failed"));
     const logged = log.mock.calls.map(([line]) => String(line)).join("");
     log.mockRestore();
-    expect((failure as Error).message).not.toMatch(/not-for-callers|crm\.example/);
     // The host may print the whole error, so the original must not hang on it.
-    expect(inspect(failure)).not.toMatch(/not-for-callers|crm\.example/);
+    expect(whole(failure)).not.toMatch(/not-for-callers|crm\.example/);
     expect(logged).toContain("Error ECONNREFUSED");
     expect(logged).not.toMatch(/not-for-callers|crm\.example/);
   });
@@ -619,11 +826,10 @@ describe("a written contact or company names its CRM", () => {
     Object.defineProperty(crm, "describeWorkspace", { get: () => { throw broken; } });
     activate(crm);
     const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-    const failure = await callTool("crm_contact_create", { name: "Ada" }).catch((err: Error) => err);
+    const failure = await refusal(callTool("crm_contact_create", { name: "Ada" }), CRM_PROVIDER_ERRORS.workspaceUnknown(ONE, "the question failed"));
     const logged = log.mock.calls.map(([line]) => String(line)).join("");
     log.mockRestore();
-    expect((failure as Error).message).toMatch(/nothing was written.*the question failed/);
-    expect(inspect(failure)).not.toContain("not-for-callers");
+    expect(whole(failure)).not.toContain("not-for-callers");
     expect(logged).toContain("failed to name its workspace");
     expect(logged).not.toContain("not-for-callers");
     expectNoWrite(crm);
@@ -658,11 +864,16 @@ describe("a written contact or company names its CRM", () => {
   });
 
   it("leaves the public facade as it was: the record alone, with an instance argument", async () => {
-    activate();
+    const crm = provider();
+    activate(crm);
     expect(await crmFacade.contact.create({ name: "Ada" }, "instance-1")).toEqual({ id: SEVEN, name: "Ada" });
     expect(await crmFacade.contact.update({ id: SEVEN, patch: {} }, "instance-1")).toEqual({ id: SEVEN, name: "Ada" });
     expect(await crmFacade.account.create({ name: "Example Ltd" }, "instance-1")).toEqual({ id: SEVEN, name: "Example Ltd" });
     expect(await crmFacade.account.update({ id: SEVEN, patch: {} }, "instance-1")).toEqual({ id: SEVEN, name: "Example Ltd" });
+    expectWrites(crm, {
+      createContact: [{ name: "Ada" }], updateContact: [{ id: "7", patch: {} }],
+      createAccount: [{ name: "Example Ltd" }], updateAccount: [{ id: "7", patch: {} }],
+    });
   });
 
   it.each([null, "ws-1", {}])("writes nothing when the member is there but is no function (%j)", async (describeWorkspace) => {
@@ -863,7 +1074,7 @@ describe("record ids through the registered tools", () => {
   it("rejects an input that cannot be copied before asking the CRM", async () => {
     activate();
     const input = { query: "Test", extra: () => {} };
-    await expect(crmFacade.contact.search(input)).rejects.toThrow();
+    await expect(crmFacade.contact.search(input)).rejects.toMatchObject({ name: "DataCloneError" });
     expect(resolveChosenProvider).not.toHaveBeenCalled();
   });
 
@@ -970,9 +1181,9 @@ describe("record ids through the registered tools", () => {
     await crmFacade.account.search(input);
     await crmFacade.contact.findByEmail(input);
     await crmFacade.list.search(input);
-    expect(crm.searchContacts).toHaveBeenCalledWith({ query: "Test", limit: 2 });
-    expect(crm.searchAccounts).toHaveBeenCalledWith({ query: "Test", limit: 2 });
-    expect(crm.findContactByEmail).toHaveBeenCalledWith({ email });
+    expect(crm.searchContacts.mock.calls).toStrictEqual([[{ query: "Test", limit: 2 }]]);
+    expect(crm.searchAccounts.mock.calls).toStrictEqual([[{ query: "Test", limit: 2 }]]);
+    expect(crm.findContactByEmail.mock.calls).toStrictEqual([[{ email }]]);
     const query = { query: "Test", objectType: "contact" };
     expect(crm.searchLists.mock.calls).toStrictEqual([[query]]);
   });
@@ -994,8 +1205,9 @@ describe("record ids through the registered tools", () => {
     it(`${tool} uses provider numbers internally and returns tool ids`, async () => {
       const crm = provider({ [method]: vi.fn(async () => result) });
       activate(crm);
-      expect((await callTool(tool, input(original))).structuredContent).toEqual(answer);
-      expect(crm[method]).toHaveBeenCalledWith(input(bare));
+      expect((await callTool(tool, input(original))).structuredContent).toStrictEqual(answer);
+      expect(crm[method].mock.calls).toEqual([[input(bare)]]);
+      for (const member of CRM_FACADE_MEMBERS) if (member !== method) expect(crm[member], member).not.toHaveBeenCalled();
       expect(resolveChosenProvider).toHaveBeenCalledOnce();
       expect(crm.describeWorkspace).toHaveBeenCalledOnce();
     });
@@ -1065,7 +1277,7 @@ describe("record ids through the registered tools", () => {
     activate(crm);
     const input = { name: "Test", accountId };
     expect((await callTool("crm_contact_create", input)).structuredContent).toStrictEqual({ ...wrappedContact, accountId });
-    expect(crm.createContact).toHaveBeenCalledWith(input);
+    expectWrites(crm, { createContact: [input] });
   });
 
   // red-first-pin: preserves missing records
