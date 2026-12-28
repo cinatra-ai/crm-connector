@@ -14,6 +14,10 @@ function refuse(reason: string): never {
   throw new Error(`${reason}, so nothing was written.`);
 }
 
+/**
+ * The values of the item. `name` is the item's own name; `substitute` is the value that names a NEW record without one.
+ * A change never takes the substitute: it would replace the name in the CRM.
+ */
 function readRecord(json: string, kind: Kind) {
   let item: unknown;
   try {
@@ -43,20 +47,24 @@ function readRecord(json: string, kind: Kind) {
   const crmId = id("crmId");
   if (kind === "company") {
     const domainName = text("domain");
-    const name = text("name") || domainName;
-    return { crmId, companyCrmId: "", company: "", fields: { ...(name && { name }), ...(domainName && { domainName }) } };
+    return {
+      crmId, companyCrmId: "", company: "", name: text("name"), substitute: domainName,
+      fields: { ...(domainName && { domainName }) },
+    };
   }
 
   const email = text("email");
-  const name = text("fullName") || [text("firstName"), text("lastName")].filter(Boolean).join(" ") || email;
+  const parts = [text("firstName"), text("lastName")].filter(Boolean);
   const title = text("jobTitle");
   const linkedinUrl = text("linkedinUrl");
   return {
     crmId,
     companyCrmId: id("companyCrmId"),
     company: text("companyName") || text("companyDomain"),
+    // One part of a name is no full name.
+    name: text("fullName") || (parts.length === 2 ? parts.join(" ") : ""),
+    substitute: parts.join(" ") || email,
     fields: {
-      ...(name && { name }),
       ...(email && { email }),
       ...(title && { title }),
       ...(linkedinUrl && { linkedinUrl }),
@@ -77,14 +85,16 @@ export function recordInput(raw: unknown, kind: Kind, action: "create" | "update
   if (Object.keys(input).some((key) => !Object.hasOwn(reviewFields, key))) {
     refuse("recordJson cannot be combined with other write fields");
   }
-  const { crmId, companyCrmId, company, fields } = readRecord(input.recordJson, kind);
+  const { crmId, companyCrmId, company, name, substitute, fields } = readRecord(input.recordJson, kind);
   if (action === "update") {
     if (!crmId) refuse(`The item holds no CRM ID (crmId) of the ${kind} to update`);
-    if (!Object.keys(fields).length) refuse("The item has no field to change");
-    return { id: crmId, patch: fields };
+    const patch = { ...(name && { name }), ...fields, ...(companyCrmId && { accountId: companyCrmId }) };
+    if (!Object.keys(patch).length) refuse("The item has no field to change");
+    return { id: crmId, patch };
   }
   if (crmId) refuse(`The item holds the CRM ID (crmId) of a ${kind} that is already in the CRM, so it cannot be created`);
-  if (!fields.name) refuse(`The item has no name for the ${kind}`);
+  const newName = name || substitute;
+  if (!newName) refuse(`The item has no name for the ${kind}`);
   if (company && !companyCrmId) refuse("The item names a company but holds no CRM ID (companyCrmId) of it");
-  return { ...fields, ...(companyCrmId && { accountId: companyCrmId }) };
+  return { name: newName, ...fields, ...(companyCrmId && { accountId: companyCrmId }) };
 }

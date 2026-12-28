@@ -57,6 +57,7 @@ registerCrmConnectorPrimitives({
 const callTool = (name: string, input: unknown) => tools.get(name)!(input);
 
 const SEVEN = "crm:%40example%2Fcrm-provider-one:ws-1:7";
+const EIGHT = "crm:%40example%2Fcrm-provider-one:ws-1:8";
 const WRITES: [string, unknown][] = [
   ["crm_contact_create", { name: "Ada" }],
   ["crm_contact_update", { id: SEVEN, patch: { name: "Ada" } }],
@@ -129,6 +130,7 @@ describe("released CRM records", () => {
   it.each([
     { fields: { fullName: " ", firstName: " Ada ", lastName: " Lovelace " }, name: "Ada Lovelace" },
     { fields: { firstName: " ", email: " ada@example.org " }, name: "ada@example.org" },
+    { fields: { lastName: " Lovelace ", email: "ada@example.org" }, name: "Lovelace" },
   ])("uses the contact name fallback $name", async ({ fields, name }) => {
     const crm = provider();
     activate(crm);
@@ -149,6 +151,26 @@ describe("released CRM records", () => {
     expect(crm.updateContact.mock.calls).toStrictEqual([[{ id: "7", patch: { title: "CEO" } }]]);
     expect(crm.updateAccount.mock.calls).toStrictEqual([[{ id: "7", patch: { name: "Example" } }]]);
     expect(saveObject).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["an email", { email: " ada@example.org " }, { email: "ada@example.org" }],
+    ["an email and one part of the name", { firstName: "Ada", email: "ada@example.org" }, { email: "ada@example.org" }],
+    ["both parts of the name", { firstName: " Ada ", lastName: " Lovelace " }, { name: "Ada Lovelace" }],
+    ["a company", { companyName: "Example", companyCrmId: ` ${EIGHT} ` }, { accountId: "8" }],
+    ["a title and a company", { jobTitle: "CEO", companyCrmId: EIGHT }, { title: "CEO", accountId: "8" }],
+  ])("changes nothing else on a contact when the item holds %s", async (_what, fields, patch) => {
+    const crm = provider();
+    activate(crm);
+    await callTool("crm_contact_update", { ...item, recordJson: contact({ crmId: SEVEN, ...fields }) });
+    expect(crm.updateContact.mock.calls).toStrictEqual([[{ id: "7", patch }]]);
+  });
+
+  it("changes only the domain of a company when the item holds no name", async () => {
+    const crm = provider();
+    activate(crm);
+    await callTool("crm_account_update", { ...item, recordJson: company({ crmId: SEVEN, name: " ", domain: " example.org " }) });
+    expect(crm.updateAccount.mock.calls).toStrictEqual([[{ id: "7", patch: { domainName: "example.org" } }]]);
   });
 
   it("uses the company domain as a fallback name", async () => {
@@ -185,6 +207,8 @@ describe("released CRM records", () => {
     ["crm_account_create", { recordJson: company({ domain: " " }) }, /name/],
     ["crm_account_update", { recordJson: company({ crmId: SEVEN, website: "example.org" }) }, /field/],
     ["crm_contact_update", { recordJson: contact({ crmId: SEVEN, email: " " }) }, /field/],
+    ["crm_contact_update", { recordJson: contact({ crmId: SEVEN, firstName: "Ada" }) }, /field/],
+    ["crm_contact_update", { recordJson: contact({ crmId: SEVEN, companyCrmId: 8 }) }, /companyCrmId is not text/],
     ["crm_account_create", { recordJson: company({ name: "A" }), name: "B" }, /recordJson/],
     ["crm_contact_create", { recordJson: contact({ fullName: "A" }), email: null }, /recordJson/],
     ["crm_contact_create", { recordJson: contact({ fullName: "A" }), inLists: [] }, /recordJson/],
