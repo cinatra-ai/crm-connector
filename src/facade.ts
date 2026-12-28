@@ -1,5 +1,7 @@
 import "server-only";
 
+import { domainToUnicode } from "node:url";
+
 import type { CrmContact, CrmAccount, CrmList, CrmListMembership } from "./contract";
 import { connectBoundCrm, usableId } from "./deps";
 import { numberFor, readRecordId, recordId, searchLists, withCopiedInput, wrapRecord } from "./record-id";
@@ -31,36 +33,57 @@ async function connectionForContact<T extends { accountId?: string | null }>(
   return { ...call, fields };
 }
 
-/** A host name as it is written: labels of letters, digits and hyphens, the last one of two or more and starting with a letter. An IP address is none. */
-const HOST_NAME = /^(?:[\p{L}\p{M}\p{N}-]+\.)+\p{L}[\p{L}\p{M}\p{N}-]+$/u;
+/**
+ * The host names taken: two or more labels with dots between them. A label has letters, digits and, inside only,
+ * hyphens; the last one has two or more letters and no digit, or is the "xn--" form of such a label. Everything
+ * else is no web address: an IP address, a dot at the end, an underscore, a placeholder. That includes the few real
+ * names with another sign in them, such as a middle dot; a contact of such a company is refused, never misplaced.
+ */
+const WRITTEN_HOST = /^(?:[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?\.)+(?:\p{L}[\p{L}\p{M}]+|xn--[a-z0-9-]*[a-z0-9])$/iu;
+/** The same rule for the ASCII form, with the lengths of DNS: a label up to 63, the whole name up to 253 characters. */
+const ASCII_HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{0,58}[a-z0-9])$/;
 
 /**
- * A web address as companies are compared by it: the host name alone, in lower case, without scheme, "www.", port,
- * path, query and fragment. Empty when the text holds no host name. The text is checked as it is written, before
- * `URL` reads it: `URL` makes "123" the address 0.0.0.123, and two such texts would make two companies the same.
+ * A web address as companies are compared by it: the ASCII form of its host name, in lower case, without scheme,
+ * "www.", port, path, query and fragment. Empty when it is no web address. The text is checked as it is written,
+ * before `URL` changes it (it reads "123" as an IP address), and the result once more: its ASCII form, and what an
+ * "xn--" label stands for, so that a name follows the same rule in both spellings.
  */
 function companyHost(address: string | null | undefined): string {
-  const [, host = ""] = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:www\.)?([^/?#:]*)(?::\d*)?(?:[/?#]|$)/i.exec((address ?? "").trim()) ?? [];
-  if (!HOST_NAME.test(host)) return "";
+  const [, written = ""] = /^(?:[a-z][a-z0-9+.-]*:\/\/)?([^/?#:]*)(?::\d*)?(?:[/?#]|$)/i.exec((address ?? "").trim()) ?? [];
+  if (!WRITTEN_HOST.test(written)) return "";
   try {
-    return new URL(`https://${host}`).hostname;
+    const host = new URL(`https://${written}`).hostname.replace(/^www\./, "");
+    return ASCII_HOST.test(host) && WRITTEN_HOST.test(domainToUnicode(host)) ? host : "";
   } catch {
     return "";
   }
 }
-const companyName = (name: string | null | undefined) => (name ?? "").trim().toLowerCase();
+
+/**
+ * A company name as companies are compared by it: Unicode form NFKC, without invisible characters, full case
+ * folding (lower case, then upper case, so "ς" and "σ", "ß" and "SS" are the same), one space for each gap.
+ * The match and the count of the matches both use it.
+ */
+const companyName = (name: string | null | undefined) =>
+  (name ?? "").normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .toLowerCase().toUpperCase().normalize("NFKC").replace(/\s+/g, " ").trim();
 
 /** The most companies one lookup reads. A longer answer may hide a second match, so it is refused. */
 const COMPANY_LOOKUP_LIMIT = 200;
 
 /**
- * The ID of the ONE company in the CRM with this name (letter case ignored) and this web address (`companyHost`).
- * It is a resolution, never a choice: without exactly one such company it throws, and the caller has written nothing.
+ * The ID of the ONE company in the CRM with this name (`companyName`) and this web address (`companyHost`).
+ * It is a resolution, never a choice: without exactly one such company, or with any
+ * doubt about another one of this name, it throws, and the caller has written nothing.
+ * It counts the companies the CRM returns for the name as written: a second one in a spelling that the CRM's own
+ * search does not match is not seen.
  */
 async function theCompany(crm: Awaited<ReturnType<typeof connectBoundCrm>>["crm"], company: { name: string; domainName: string }) {
   const refuse = (reason: string): never => {
     throw new Error(`The company "${company.name}" (${company.domainName}) of this contact ${reason}, so nothing was written.`);
   };
+  const name = companyName(company.name) || refuse("has no readable name");
   const host = companyHost(company.domainName) || refuse("has no valid web address");
   let found: CrmAccount[];
   try {
@@ -70,9 +93,14 @@ async function theCompany(crm: Awaited<ReturnType<typeof connectBoundCrm>>["crm"
     return refuse("could not be looked up in the CRM");
   }
   if (found.length >= COMPANY_LOOKUP_LIMIT) refuse("has a name that too many companies in the CRM share");
-  const same = found.filter((one) => companyName(one.name) === companyName(company.name) && companyHost(one.domainName) === host);
+  const named = found.filter((one) => companyName(one.name) === name);
+  const same = named.filter((one) => companyHost(one.domainName) === host);
   if (same.length === 0) refuse("is not in the CRM");
   if (same.length > 1) refuse(`is in the CRM ${same.length} times`);
+  // An address that cannot be read may be this one in another form. A company without any address is another one.
+  if (named.some((one) => one.domainName?.trim() && !companyHost(one.domainName))) {
+    refuse("shares its name with a company in the CRM whose web address is not valid");
+  }
   const { id } = same[0]!;
   return usableId(id) ? id : refuse("has no usable ID in the CRM");
 }
