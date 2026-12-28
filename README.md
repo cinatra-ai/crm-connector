@@ -23,3 +23,4 @@ Provider-agnostic CRM facade for Cinatra. Exposes 15 `crm_*` MCP tools (contacts
 - Provider-agnostic verbs — agents call the same tools for every CRM
 - Cinatra-shaped types — provider shapes collapse to Cinatra's shared `contact` / `account` / `list` types at the facade
 - Reviewed writes — for an item, a contact or account write takes every value from the released version
+- The company of a new contact — when the item names it without its ID, the contact goes to the one company with this name and web address (read only as `example.org` or `https://example.org/`, with or without `www.`); else nothing is written

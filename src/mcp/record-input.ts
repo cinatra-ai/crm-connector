@@ -9,6 +9,8 @@ export const reviewFields = {
 
 const argumentsSchema = z.looseObject(reviewFields);
 type Kind = "contact" | "company";
+/** The company a reviewed contact names without its CRM ID: the facade looks it up. */
+export type NamedCompany = { name: string; domainName: string };
 
 function refuse(reason: string): never {
   throw new Error(`${reason}, so nothing was written.`);
@@ -48,7 +50,7 @@ function readRecord(json: string, kind: Kind) {
   if (kind === "company") {
     const domainName = text("domain");
     return {
-      crmId, companyCrmId: "", company: "", name: text("name"), substitute: domainName,
+      crmId, companyCrmId: "", company: { name: "", domainName: "" }, name: text("name"), substitute: domainName,
       fields: { ...(domainName && { domainName }) },
     };
   }
@@ -60,7 +62,7 @@ function readRecord(json: string, kind: Kind) {
   return {
     crmId,
     companyCrmId: id("companyCrmId"),
-    company: text("companyName") || text("companyDomain"),
+    company: { name: text("companyName"), domainName: text("companyDomain") },
     // One part of a name is no full name.
     name: text("fullName") || (parts.length === 2 ? parts.join(" ") : ""),
     substitute: parts.join(" ") || email,
@@ -72,15 +74,18 @@ function readRecord(json: string, kind: Kind) {
   };
 }
 
-/** The arguments of a write. A call for a reviewed item takes every value from the item's text and nothing else. */
-export function recordInput(raw: unknown, kind: Kind, action: "create" | "update") {
+/**
+ * The arguments of a write. A call for a reviewed item takes every value from the item's text and nothing else.
+ * `company` is there only for a new contact whose item names a company but holds no CRM ID of it.
+ */
+export function recordInput(raw: unknown, kind: Kind, action: "create" | "update"): { input: unknown; company?: NamedCompany } {
   const input = argumentsSchema.parse(raw);
   if (input.recordJson === undefined) {
     // A call that names an item is never read as a direct call: the host did not fill in the item's text.
     if (input.artifactId !== undefined || input.representationRevisionId !== undefined) {
       refuse("The call names an item but holds no text (recordJson) of it");
     }
-    return input;
+    return { input };
   }
 
   if (Object.keys(input).some((key) => !Object.hasOwn(reviewFields, key))) {
@@ -91,11 +96,13 @@ export function recordInput(raw: unknown, kind: Kind, action: "create" | "update
     if (!crmId) refuse(`The item holds no CRM ID (crmId) of the ${kind} to update`);
     const patch = { ...(name && { name }), ...fields, ...(companyCrmId && { accountId: companyCrmId }) };
     if (!Object.keys(patch).length) refuse("The item has no field to change");
-    return { id: crmId, patch };
+    return { input: { id: crmId, patch } };
   }
   if (crmId) refuse(`The item holds the CRM ID (crmId) of a ${kind} that is already in the CRM, so it cannot be created`);
   const newName = name || substitute;
   if (!newName) refuse(`The item has no name for the ${kind}`);
-  if (company && !companyCrmId) refuse("The item names a company but holds no CRM ID (companyCrmId) of it");
-  return { name: newName, ...fields, ...(companyCrmId && { accountId: companyCrmId }) };
+  const created = { name: newName, ...fields, ...(companyCrmId && { accountId: companyCrmId }) };
+  if (companyCrmId || !(company.name || company.domainName)) return { input: created };
+  if (!company.name || !company.domainName) refuse("The item names a company but holds no CRM ID (companyCrmId) of it");
+  return { input: created, company };
 }
