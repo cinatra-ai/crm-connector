@@ -14,13 +14,18 @@ import { recordInput, reviewFields } from "./record-input";
 const ID_GUIDANCE = "Pass each CRM id unchanged as returned by these tools.";
 const RecordIdSchema = z.string().min(1).describe(ID_GUIDANCE);
 const ContactIdSchema = z.object({ id: RecordIdSchema });
+const ExternalIdsSchema = z
+  .record(z.string().min(1), z.string().nullable())
+  .describe(
+    "The record's ids in other systems, by source name. null clears an id; a source that is not named stays as it is.",
+  );
 const ContactCreateSchema = z.object({
   name: z.string().min(1),
   email: z.string().email().optional().nullable(),
   title: z.string().optional().nullable(),
   accountId: z.string().optional().nullable().describe(ID_GUIDANCE),
   inLists: z.array(z.string()).optional(),
-  apolloPersonId: z.string().optional().nullable(),
+  externalIds: ExternalIdsSchema.optional(),
   enrichmentStatus: z.string().optional().nullable(),
   linkedinUrl: z.string().optional().nullable(),
   twitterHandle: z.string().optional().nullable(),
@@ -40,7 +45,7 @@ const AccountCreateSchema = z.object({
   name: z.string().min(1),
   domainName: z.string().optional().nullable(),
   inLists: z.array(z.string()).optional(),
-  apolloOrganizationId: z.string().optional().nullable(),
+  externalIds: ExternalIdsSchema.optional(),
 });
 const AccountUpdateSchema = z.object({
   id: RecordIdSchema,

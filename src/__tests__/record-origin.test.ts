@@ -16,6 +16,7 @@ vi.mock("server-only", () => ({}));
 
 import { _resetCrmDepsForTests, CRM_FACADE_MEMBERS, CRM_PROVIDER_ERRORS } from "../deps";
 import { crmFacade } from "../index";
+import { CRM_OBJECT_TYPE_DEFINITIONS } from "../integration/object-type-definitions";
 import { registerCrmConnectorPrimitives } from "../mcp/module";
 import { findContactByEmailAction } from "../chat-widgets/find-contact-action";
 import { recordId } from "../record-id";
@@ -803,5 +804,30 @@ describe("record ids through the registered tools", () => {
       ["getContact", "getAccount", "getList", "findContactByEmail"].includes(method))) {
       expect((await callTool(tool, input(original))).structuredContent).toBeNull();
     }
+  });
+});
+
+describe("the ids of a record in other systems", () => {
+  const sent = { "a-source": "sent-1", "another-source": null };
+  // What the provider holds differs from what was sent, so an echo of the input is not taken for its answer.
+  const held = { "a-source": "held-2" };
+
+  it.each([
+    ["crm_contact_create", "createContact", { name: "Ada", externalIds: sent }],
+    ["crm_contact_update", "updateContact", { id: SEVEN, patch: { externalIds: sent } }],
+    ["crm_account_create", "createAccount", { name: "Example Ltd", externalIds: sent }],
+    ["crm_account_update", "updateAccount", { id: SEVEN, patch: { externalIds: sent } }],
+  ])("%s hands the map to the provider and answers with the provider's map", async (tool, method, input) => {
+    const one = provider({ [method]: vi.fn(async () => ({ id: "7", name: "Ada", externalIds: { ...held } })) });
+    activate(one);
+    const { structuredContent } = await callTool(tool, input);
+    const [given] = one[method]!.mock.calls[0]!;
+    expect((given.patch ?? given).externalIds).toStrictEqual(sent);
+    expect((structuredContent as { externalIds: unknown }).externalIds).toStrictEqual(held);
+  });
+
+  it("does not take the identity of a stored contact from them", () => {
+    const contact = CRM_OBJECT_TYPE_DEFINITIONS.find((entry) => entry.type === "@cinatra-ai/entity-contacts:contact")!;
+    expect(contact.identityKey?.({ name: "Ada", externalIds: { apolloPersonId: "x-1" } })).toBeNull();
   });
 });

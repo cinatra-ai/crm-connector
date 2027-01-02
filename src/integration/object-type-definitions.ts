@@ -91,7 +91,7 @@ const contactObjectType: ObjectTypeDefinition = {
   identityKey: (data) => {
     const d = data as Record<string, unknown>;
     // D8: prefer the Twenty id (external_id) on cinatra pointer rows.
-    // Fall back to the legacy email / linkedinUrl / apolloPersonId cascade
+    // Fall back to the legacy email / linkedinUrl cascade
     // for non-Twenty-sourced rows.
     const externalId =
       typeof d.external_id === "string" && d.external_id.trim() ? d.external_id.trim() : null;
@@ -101,14 +101,6 @@ const contactObjectType: ObjectTypeDefinition = {
     }
     if (typeof d.linkedinUrl === "string" && d.linkedinUrl.trim()) {
       return d.linkedinUrl.trim().toLowerCase();
-    }
-    const externalIds = d.externalIds as Record<string, unknown> | undefined;
-    if (
-      externalIds &&
-      typeof externalIds.apolloPersonId === "string" &&
-      externalIds.apolloPersonId.trim()
-    ) {
-      return externalIds.apolloPersonId.trim().toLowerCase();
     }
     return null;
   },
